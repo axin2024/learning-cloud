@@ -65,7 +65,13 @@ async function showStudyChapter(enrollmentId, courseId, revisionId, chapter) {
             } else {
                 const video = mediaPlayer(chapter.media_url);
                 video.preload = "metadata";
-                panel.append(video);
+                video.tabIndex = 0;
+                video.setAttribute("aria-label", `录播播放器：${chapter.title}`);
+                video.setAttribute("aria-describedby", "study-video-keys");
+                const keys = element("p", "键盘：空格或 Enter 播放、暂停，左右方向键跳转 5 秒。", "meta");
+                keys.id = "study-video-keys";
+                video.addEventListener("keydown", (event) => controlRecording(event, video, status));
+                panel.append(video, keys);
                 mount = () => trackPlayback(video, session, outbox);
             }
             panel.append(status);
@@ -77,6 +83,25 @@ async function showStudyChapter(enrollmentId, courseId, revisionId, chapter) {
         const title = $("content").querySelector("h1");
         title.tabIndex = -1;
         title.focus();
+    }
+}
+
+function controlRecording(event, video, status) {
+    if (event.defaultPrevented || document.activeElement !== video || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (video.paused) {
+            void video.play().catch((error) => {
+                if (error.name !== "AbortError") status.textContent = "录播暂时无法播放，请重试。";
+            });
+        } else {
+            video.pause();
+        }
+    } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && Number.isFinite(video.duration)) {
+        event.preventDefault();
+        const offset = event.key === "ArrowLeft" ? -5 : 5;
+        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + offset));
     }
 }
 
@@ -205,9 +230,13 @@ function trackPlayback(video, session, outbox) {
         }
     };
     const checkpoint = () => collect(true);
-    video.addEventListener("loadedmetadata", () => {
-        if (session.resume_second < Math.min(video.duration, session.duration_seconds)) video.currentTime = session.resume_second;
-    }, {once: true});
+    const restore = () => {
+        if (session.resume_second) {
+            video.currentTime = Math.min(session.resume_second, video.duration, session.duration_seconds);
+        }
+    };
+    if (video.readyState >= HTMLMediaElement.HAVE_METADATA) restore();
+    else video.addEventListener("loadedmetadata", restore, {once: true});
     video.addEventListener("timeupdate", () => collect(false));
     video.addEventListener("pause", checkpoint);
     video.addEventListener("ended", checkpoint);

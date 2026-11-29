@@ -29,7 +29,7 @@ button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .56; }
 button, input, select, textarea { border-radius: 8px; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, video:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
 button { background: var(--paper); color: var(--ink); border: 1px solid var(--line); min-height: 41px; padding: 7px 14px; font-weight: 640; }
 button:hover { border-color: #8da79c; }
 .primary { color: white; background: var(--green); border-color: var(--green); }
