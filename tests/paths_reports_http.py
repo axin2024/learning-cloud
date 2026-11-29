@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import os
+from pathlib import Path
 import secrets
 import subprocess
 import sys
@@ -46,6 +48,16 @@ def assign(admin, company_url, pool, cohort, people, key):
 
 def activate(learner, assignment, status=200):
     return learner.call(f"/api/seat-assignments/{assignment}/activate", "POST", status=status)
+
+
+def watch(learner, enrollment, intervals):
+    study = f"/api/study/enrollments/{enrollment}"
+    chapter_id = learner.call(study)["chapters"][0]["id"]
+    session = learner.call(f"{study}/chapters/{chapter_id}/start", "POST")
+    for i, (start, end) in enumerate(intervals):
+        learner.call(f"/api/study/sessions/{session['id']}/intervals", "POST",
+                     {"start_second": start, "end_second": end}, 201, key=f"report-span-{enrollment}-{i}")
+    return learner.call(study)["studied_seconds"]
 
 
 def run(origin):
@@ -136,10 +148,13 @@ def run(origin):
     advanced_exam = test_exam(admin, advanced, practicum, now)
     complete(admin, qualified, advance, advanced_exam)
     assert all(step["completed"] for step in qualified.call(path)["steps"])
+    assert watch(mover, mover_enrollment, [(0, 16), (8, 27)]) == 27
+    assert watch(withdrawn, withdrawn_enrollment, [(0, 13)]) == 13
     assert automatic_attempt(withdrawn, withdrawn_enrollment, first_exam, [1])["score"] == 100
     withdrawn.call(f"/api/enrollments/{withdrawn_enrollment}/withdraw", "POST")
     moved = mover.call(f"/api/enrollments/{mover_enrollment}/transfer", "POST", {"target_cohort_id": foundation_next})["id"]
     personal_foundation = enroll(personal, foundation_next, "personally-funded")["id"]
+    assert watch(personal, personal_foundation, [(0, 7)]) == 7
 
     departments = company_url + "/reports/departments"
     entries = company_url + "/reports/enrollments"
@@ -181,7 +196,70 @@ def run(origin):
     assert advanced_report["enrollments_in_period"] == 0 and advanced_report["completions_in_period"] == 1
     assert advanced_report["effective_enrollments"] == 1 and advanced_report["completion_percent"] == 100
     assert manager.call(entries + current + "&view=effective&after=" + str(moved))["items"] == []
+    company_study = company_url + "/reports/study"
+    cohort_study = "/api/reports/study"
+    company_rows = {row["id"]: row for row in manager.call(company_study)["items"]}
+    assert {id: (row["enrollments"], row["studied_seconds"]) for id, row in company_rows.items()} == {operations: (1, 0), maintenance: (1, 27)}
+    maintenance_detail = manager.call(company_study + f"?department_id={maintenance}")["items"]
+    assert [(row["id"], row["studied_seconds"]) for row in maintenance_detail] == [(moved, 27)]
+    assert manager.call(company_study + f"?department_id={maintenance}&after={moved}")["items"] == []
+    assert manager.call(cohort_study, status=403)["error"] == "registrar_required"
+    assert outside.call(company_study, status=404)["error"] == "company_not_found"
+    assert manager.call(other_company + "/reports/study", status=404)["error"] == "company_not_found"
+    assert other.call(other_company + f"/reports/study?department_id={maintenance}", status=404)["error"] == "department_not_found"
+    assert outside.call(cohort_study + f"?cohort_id={foundation_next}", status=404)["error"] == "cohort_not_found"
+    admin_groups = {row["id"]: row for row in admin.call(cohort_study)["items"]}
+    assert admin_groups[foundation]["studied_seconds"] == 0
+    assert admin_groups[foundation_next]["studied_seconds"] == 34
+    current_cohort = admin.call(cohort_study + f"?cohort_id={foundation_next}")["items"]
+    assert {row["id"]: row["studied_seconds"] for row in current_cohort} == {moved: 27, personal_foundation: 7}
+    if evidence := os.getenv("LEARNING_TEST_STUDY_REPORT_EVIDENCE"):
+        browser_study_report(origin, tenant, password, moved, evidence)
     print("AC-15–16 passed: prerequisite gates, department/report reconciliation, retained withdrawn score, transfer lineage and independent UTC dates.")
+    print("Study reports passed: merge overlapping intervals, retain transferred credit once, exclude withdrawn time and protect scoped drill-down.")
+
+
+def browser_study_report(origin, tenant, password, moved, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    def enter(page, control):
+        expect(control).to_be_visible()
+        for _ in range(120):
+            if control.evaluate("node => node === document.activeElement"):
+                page.keyboard.press("Enter")
+                return
+            page.keyboard.press("Tab")
+        raise AssertionError(f"Unreachable keyboard control {control}")
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="chrome")
+        for width in (1440, 390):
+            for email, label, group, seconds in (("admin", "班期学时", "foundation-evening", 34),
+                                                  ("company-manager", "部门学时", "Maintenance", 27)):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                page.goto(origin)
+                page.get_by_label("学习空间代码").fill(tenant)
+                page.get_by_label("邮箱").fill(email + "@example.test")
+                page.get_by_label("密码").fill(password)
+                button = lambda name: page.get_by_role("button", name=name, exact=True)
+                enter(page, button("登录"))
+                if email == "admin":
+                    enter(page, button("课程经营"))
+                else:
+                    enter(page, button("企业购课"))
+                    enter(page, button("plant"))
+                    enter(page, button("部门完成率"))
+                enter(page, button(label))
+                group_row = page.get_by_role("row").filter(has=button(group))
+                enter(page, group_row.get_by_role("button", name=f"{seconds} 秒", exact=True))
+                expect(page.get_by_role("heading", name="认定学时明细")).to_be_visible()
+                row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=str(moved), exact=True))
+                expect(row.get_by_role("cell", name="27 秒", exact=True)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.screenshot(path=Path(evidence) / f"{email}-study-details-{width}.png", full_page=True)
+                page.context.close()
+            print(f"{width}px study summaries link to the transferred enrollment from both authorized workbenches.")
+        browser.close()
 
 
 if __name__ == "__main__":

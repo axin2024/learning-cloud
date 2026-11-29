@@ -152,12 +152,15 @@ async function showPool(company, id, after = 0) {
         const [pool, page] = await Promise.all([api(url), api(`${url}/assignments?after=${after}`)]);
         const actions = block("div", "toolbar", button("分配回执", () => showSeatBatches(company, pool)));
         if (pool.active) actions.append(button("批量分配", () => assignSeats(company, pool), "primary"));
+        const departments = pool.departments.map((dept) => [dept.department_name, dept.assigned + dept.activated, dept.assigned, dept.activated]);
         const items = page.items.map((seat) => [seat.seat_number, seat.department_name, seat.learner_id, seat.cohort_name, badge(seat.state),
             seat.state === "assigned" ? button("回收", () => reclaimSeat(company, pool, seat, after), "row-link") : null]);
         return [back(company.name, () => showCompany(company.id)), heading(pool.contract_code, `${pool.starts_on} – ${pool.ends_on}（UTC）`, actions),
-            block("div", "surface", block("div", "metrics", metric("采购席位", pool.total), metric("剩余席位", pool.available),
-                metric("合同状态", pool.active ? "有效期内" : "有效期外"))), element("h2", "部门占用", "section-heading"),
-            block("div", "surface", table(["部门", "待激活", "已激活"], pool.departments.map((dept) => [dept.department_name, dept.assigned, dept.activated]), "暂无部门。")),
+            block("div", "surface", block("div", "metrics", metric("合同已购", pool.total), metric("已分配合计", pool.total - pool.available),
+                metric("未分配", pool.available), metric("当前可分配", pool.active ? pool.available : 0),
+                metric("合同状态", pool.active ? "有效期内" : "有效期外"))), element("h2", "各部门已分配席位", "section-heading"),
+            element("p", "各部门共用同一合同的已购席位和可分配余额。"),
+            block("div", "surface", table(["部门", "已分配", "待激活", "已激活"], departments, "暂无部门。")),
             element("h2", "席位明细", "section-heading"), paginated(["席位号", "部门", "学员编号", "班期", "状态", "操作"], page, items, "暂无席位。", after,
                 (cursor) => showPool(company, id, cursor))];
     });

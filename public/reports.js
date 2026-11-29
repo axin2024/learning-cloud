@@ -40,7 +40,8 @@ async function showCourseReports(filter = {}, after = 0) {
             item.effective_enrollments, item.effective_completions, completionPercent(item.completion_percent),
             item.withdrawals_in_period, item.transfers_in_period,
         ]);
-        return [heading("课程经营", reportPeriod(page), filters),
+        return [heading("课程经营", reportPeriod(page), block("div", "toolbar", filters,
+            button("班期学时", () => showStudyReport(null, () => showCourseReports(criteria, after))))),
             paginated(["班期", "课程版本", "当前容量", "期间入班", "期间结业", "期末有效", "期末结业", "完成率", "期间退班", "期间转出"],
                 page, rows, "暂无匹配的班期。", after, (cursor) => showCourseReports(criteria, cursor))];
     });
@@ -57,7 +58,8 @@ async function showDepartmentReport(company, filter = {}, after = 0) {
                 field("cohort_id", "班期", "select", page.cohort_id ?? "", {required: false,
                     choices: [["", "全部班期"], ...cohorts.map((cohort) => [cohort.id, cohort.name])]}),
             ], (selected) => showDepartmentReport(company, selected));
-        }), button("全部报名明细", () => showCompanyReportEnrollments(company, criteria)));
+        }), button("全部报名明细", () => showCompanyReportEnrollments(company, criteria)),
+        button("部门学时", () => showStudyReport(company, () => showDepartmentReport(company, criteria, after))));
         const rows = page.items.map((item) => [
             button(item.name, () => showCompanyReportEnrollments(company, criteria, item), "row-link"),
             item.enrollments_in_period, item.completions_in_period, item.effective_enrollments, item.effective_learners,
@@ -69,6 +71,26 @@ async function showDepartmentReport(company, filter = {}, after = 0) {
                 metric("期末有效学员", page.totals.effective_learners))),
             paginated(["部门", "期间入班", "期间结业", "期末有效报名", "期末有效学员", "期末结业", "完成率", "期间退班", "期间转出"],
                 page, rows, "暂无部门。", after, (cursor) => showDepartmentReport(company, criteria, cursor))];
+    });
+}
+
+async function showStudyReport(company, returnTo, group = null, after = 0, previous = 0) {
+    const label = company ? "部门学时" : "班期学时";
+    await display(company ? "companies" : "reports", async () => {
+        const endpoint = company ? `${companyUrl(company.id)}/reports/study` : "/api/reports/study";
+        const filter = {[company ? "department_id" : "cohort_id"]: group};
+        const page = await api(reportUrl(endpoint, filter, after));
+        const next = (cursor) => showStudyReport(company, returnTo, group, cursor, previous);
+        const description = "当前有效报名的累计认定秒数，包含已结转学时。";
+        if (group === null) {
+            const rows = page.items.map((item) => [button(item.name, () => showStudyReport(company, returnTo, item.id, 0, after), "row-link"),
+                item.enrollments, button(`${item.studied_seconds} 秒`, () => showStudyReport(company, returnTo, item.id, 0, after), "row-link")]);
+            return [back(company ? "部门完成率" : "课程经营", returnTo), heading(label, company?.name ?? ""), element("p", description),
+                paginated([company ? "部门" : "班期", "有效报名", "累计认定学时"], page, rows, "暂无可用分组。", after, next)];
+        }
+        const rows = page.items.map((item) => [item.id, item.learner_name, item.cohort_name, stateLabels[item.state], `${item.studied_seconds} 秒`]);
+        return [back(label, () => showStudyReport(company, returnTo, null, previous)), heading("认定学时明细", page.group_name), element("p", description),
+            paginated(["报名号", "学员", "班期", "状态", "累计认定学时"], page, rows, "当前分组暂无有效报名。", after, next)];
     });
 }
 

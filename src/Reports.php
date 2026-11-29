@@ -22,13 +22,14 @@ final readonly class Reports
         COUNT(CASE WHEN f.completed_at_cutoff THEN 1 END) AS effective_completions,
         COUNT(CASE WHEN f.withdrawn_in_period THEN 1 END) AS withdrawals_in_period,
         COUNT(CASE WHEN f.transferred_in_period THEN 1 END) AS transfers_in_period';
-    private const COMPANY_LINEAGE = "WITH RECURSIVE lineage AS (
+    private const SEAT_LINEAGE = "WITH RECURSIVE lineage AS (
         SELECT a.tenant_id,a.department_id,a.enrollment_id
         FROM seat_assignments a WHERE a.tenant_id=? AND a.company_id=? AND a.state='activated'
         UNION ALL
         SELECT l.tenant_id,l.department_id,e.id FROM lineage l
         JOIN enrollments e ON e.tenant_id=l.tenant_id AND e.transferred_from_id=l.enrollment_id
-    ), bounds AS (
+    ), ";
+    private const COMPANY_LINEAGE = self::SEAT_LINEAGE . "bounds AS (
         SELECT CAST(? AS DATETIME) AS from_at, DATE_ADD(CAST(? AS DATE), INTERVAL 1 DAY) AS until_at
     ), facts AS (
         SELECT l.tenant_id,l.department_id,e.id,e.learner_id,e.cohort_id,e.state,e.enrolled_at,
@@ -115,6 +116,58 @@ final readonly class Reports
         }
         unset($row);
         return ['from' => $from, 'to' => $to, 'view' => $view, 'cohort_id' => $cohort, 'department_id' => $department] + $this->page($rows);
+    }
+
+    public function study(Actor $actor, ?int $company, array $input, int $after): array
+    {
+        $tenant = $actor->tenantId;
+        $group = $this->filterId($input, $company === null ? 'cohort_id' : 'department_id');
+        if ($company === null) {
+            $actor->requireManagement();
+            $prefix = 'WITH ';
+            $groupSource = 'cohorts WHERE tenant_id=?';
+            $scope = [$tenant];
+            $enrollments = 'enrollments e JOIN groups_page g ON g.id=e.cohort_id';
+        } else {
+            $this->companies->scope($actor, $company);
+            $prefix = self::SEAT_LINEAGE;
+            $groupSource = 'company_departments WHERE tenant_id=? AND company_id=?';
+            $scope = [$tenant, $company, $tenant, $company];
+            $enrollments = 'groups_page g JOIN lineage l ON l.department_id=g.id
+                JOIN enrollments e ON e.tenant_id=l.tenant_id AND e.id=l.enrollment_id';
+        }
+
+        $groupFilter = $group === null ? 'id>? ORDER BY id LIMIT 51' : 'id=?';
+        $base = $prefix . "groups_page AS (SELECT id,name FROM $groupSource AND $groupFilter), facts AS (
+            SELECT g.id AS group_id,e.tenant_id,e.id,e.learner_id,e.cohort_id,e.state
+            FROM $enrollments WHERE e.tenant_id=? AND e.state IN ('enrolled','studying','completed')";
+        $params = [...$scope, $group ?? $after, $tenant];
+        $duration = '(SELECT SUM(s.end_second-s.start_second) FROM study_spans s
+            JOIN cohorts c ON c.tenant_id=f.tenant_id AND c.id=f.cohort_id
+            JOIN chapters ch ON ch.tenant_id=c.tenant_id AND ch.revision_id=c.revision_id AND ch.id=s.chapter_id
+            WHERE s.tenant_id=f.tenant_id AND s.enrollment_id=f.id)';
+        if ($group === null) {
+            $rows = $this->store->all($base . "), totals AS (
+                SELECT f.group_id,COUNT(*) AS enrollments,SUM($duration) AS studied_seconds FROM facts f GROUP BY f.group_id
+            ) SELECT g.id,g.name,COALESCE(t.enrollments,0) AS enrollments,COALESCE(t.studied_seconds,0) AS studied_seconds
+            FROM groups_page g LEFT JOIN totals t ON t.group_id=g.id ORDER BY g.id", $params);
+            $name = null;
+        } else {
+            $rows = $this->store->all($base . " AND e.id>? ORDER BY e.id LIMIT 51)
+                SELECT g.name AS group_name,f.id,f.learner_id,a.name AS learner_name,f.cohort_id,c.name AS cohort_name,f.state,
+                    COALESCE($duration,0) AS studied_seconds
+                FROM groups_page g LEFT JOIN facts f ON f.group_id=g.id
+                LEFT JOIN accounts a ON a.tenant_id=f.tenant_id AND a.id=f.learner_id
+                LEFT JOIN cohorts c ON c.tenant_id=f.tenant_id AND c.id=f.cohort_id ORDER BY f.id", [...$params, $after]);
+            if ($rows === []) throw new Problem(404, $company === null ? 'cohort_not_found' : 'department_not_found');
+            $name = $rows[0]['group_name'];
+            if ($rows[0]['id'] === null) $rows = [];
+            foreach ($rows as &$row) unset($row['group_name']);
+            unset($row);
+        }
+        foreach ($rows as &$row) $row['studied_seconds'] = (int) $row['studied_seconds'];
+        unset($row);
+        return ['group_id' => $group, 'group_name' => $name] + $this->page($rows);
     }
 
     private function period(array $input): array

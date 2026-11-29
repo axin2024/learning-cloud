@@ -108,12 +108,16 @@ final class Http
             } elseif ($method === 'GET' && $path === '/api/reports/courses') {
                 $reports = new Reports($store, new Companies($store, $accounts, $audit));
                 [$status, $result] = [200, $reports->courses($actor, $_GET, $this->cursor())];
-            } elseif ($method === 'GET' && preg_match('~\A/api/companies/([1-9][0-9]*)/reports/(departments|enrollments)\z~', $path, $report)) {
+            } elseif ($method === 'GET' && $path === '/api/reports/study') {
+                $reports = new Reports($store, new Companies($store, $accounts, $audit));
+                [$status, $result] = [200, $reports->study($actor, null, $_GET, $this->cursor())];
+            } elseif ($method === 'GET' && preg_match('~\A/api/companies/([1-9][0-9]*)/reports/(departments|enrollments|study)\z~', $path, $report)) {
                 $reports = new Reports($store, new Companies($store, $accounts, $audit));
                 $company = $this->id($report[1]);
                 $result = match ($report[2]) {
                     'departments' => $reports->departments($actor, $company, $_GET, $this->cursor()),
                     'enrollments' => $reports->companyEnrollments($actor, $company, $_GET, $this->cursor()),
+                    'study' => $reports->study($actor, $company, $_GET, $this->cursor()),
                 };
                 $status = 200;
             } elseif ($path === '/api/learning-paths' || str_starts_with($path, '/api/learning-paths/')) {
