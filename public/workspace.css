@@ -111,6 +111,8 @@ legend { font-weight: 680; padding: 0 5px; }
 .submission-card > * + * { margin-top: 12px; }
 .work-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer { background: var(--green-soft); padding: 12px; border-radius: 8px; max-height: 28rem; overflow: auto; }
+.coursework-answer-line.evidence-line { color: var(--ink); background: #ffe7a3; }
+.coursework-answer-line:focus { outline: 2px solid currentColor; }
 .work-notes { padding-inline-start: 21px; }
 .exam-question-fields { background: var(--paper); }
 .exam-pool-fields { background: #f1f5f1; }

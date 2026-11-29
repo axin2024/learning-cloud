@@ -159,16 +159,22 @@ final readonly class Coursework
         $entries = $assignment['rubric'];
         $rubric = [];
         $score = 0;
+        $lines = substr_count($answer, "\n") + 1;
         foreach (Input::list($input, 'marks', count($entries), count($entries)) as $index => $mark) {
             if (!is_array($mark)) {
                 throw new Problem(422, 'invalid_assignment_mark');
             }
             $points = Input::integer($mark, 'points', 0, $entries[$index]['points']);
-            $rubric[] = ['points' => $points, 'note' => Input::string(['note' => $mark['note'] ?? ''], 'note', 2000, 0)];
+            $criterion = ['points' => $points, 'note' => Input::string(['note' => $mark['note'] ?? ''], 'note', 2000, 0)];
+            if (array_key_exists('start_line', $mark) || array_key_exists('end_line', $mark)) {
+                $first = Input::integer($mark, 'start_line', 1, $lines);
+                $criterion['start_line'] = $first;
+                $criterion['end_line'] = Input::integer($mark, 'end_line', $first, $lines);
+            }
+            $rubric[] = $criterion;
             $score += $points;
         }
         $comments = [];
-        $lines = substr_count($answer, "\n") + 1;
         foreach (Input::list(['annotations' => $input['annotations'] ?? []], 'annotations', 0, 50) as $entry) {
             if (!is_array($entry)) {
                 throw new Problem(422, 'invalid_assignment_annotation');

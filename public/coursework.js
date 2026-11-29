@@ -201,15 +201,34 @@ async function showCourseworkMarking(task, learner, cohort, teaching, after = 0)
 
 function courseworkHistory(page, after, load, actions = () => null) {
     const cards = block("div", "submission-grid", ...page.items.map((row) => {
+        const answer = element("pre", null, "work-text answer");
+        const answerLines = row.answer.split("\n").map((line, index) => {
+            const item = element("span", (index + 1) + "  " + line, "coursework-answer-line");
+            item.tabIndex = -1;
+            if (index) answer.append("\n");
+            answer.append(item);
+            return item;
+        });
         const card = block("article", "surface submission-card", element("h3", "第 " + row.revision + " 版"),
             element("p", courseworkTime(row.submitted_at) + (row.late ? " · 逾期交卷" : " · 按时交卷"), "meta"),
-            element("pre", row.answer.split("\n").map((line, index) => (index + 1) + "  " + line).join("\n"), "work-text answer"));
+            answer);
         if (row.score !== null) {
             card.append(block("div", "metrics", metric("得分", row.score + " / 100")),
                 element("p", "批改人 " + row.marker_name + " · " + courseworkTime(row.graded_at), "meta"));
             if (row.feedback) card.append(element("p", row.feedback, "work-text"));
-            card.append(table(["评分项", "得分", "评语"], row.rubric_marks.map((mark, index) => [
-                page.assignment.rubric[index].label, mark.points + " / " + page.assignment.rubric[index].points, mark.note]), ""));
+            card.append(table(["评分项", "得分", "评语与证据"], row.rubric_marks.map((mark, index) => {
+                const comment = element("div", mark.note);
+                if (mark.start_line !== undefined) {
+                    const evidence = answerLines.slice(mark.start_line - 1, mark.end_line);
+                    const range = mark.start_line === mark.end_line ? mark.start_line : mark.start_line + "–" + mark.end_line;
+                    comment.append(element("br"), button("查看第 " + range + " 行", () => {
+                        answer.querySelectorAll(".evidence-line").forEach((line) => line.classList.remove("evidence-line"));
+                        evidence.forEach((line) => line.classList.add("evidence-line"));
+                        evidence[0].focus();
+                    }, "row-link"));
+                }
+                return [page.assignment.rubric[index].label, mark.points + " / " + page.assignment.rubric[index].points, comment];
+            }), ""));
             if (row.annotations.length) card.append(element("h4", "行内批注"),
                 block("ul", "work-notes", ...row.annotations.map((note) => element("li",
                     "第 " + note.start_line + (note.start_line === note.end_line ? "" : "–" + note.end_line) + " 行 · " + note.note))));
@@ -241,14 +260,27 @@ function gradeCoursework(task, row, reload) {
         element("pre", row.answer.split("\n").map((line, index) => (index + 1) + "  " + line).join("\n"), "work-text answer"),
         ...task.rubric.map((criterion) => block("fieldset", "form-stack", element("legend", criterion.label),
             fields(field("points", "评分（满分 " + criterion.points + "）", "number", "", {min: 0, max: criterion.points}),
-                field("mark_note", "评分项评语", "text", "", {required: false, maxlength: 2000})))),
+                field("mark_note", "评分项评语", "text", "", {required: false, maxlength: 2000})),
+            fields(field("evidence_start", "证据起始行（可选）", "number", "", {min: 1, max: lines, required: false}),
+                field("evidence_end", "证据结束行（单行可留空）", "number", "", {min: 1, max: lines, required: false})))),
         field("feedback", "总评", "textarea", "", {required: false, maxlength: 4000}), annotations.panel,
     ], async (form) => {
         const notes = form.getAll("mark_note");
+        const evidenceStarts = form.getAll("evidence_start");
+        const evidenceEnds = form.getAll("evidence_end");
         const first = form.getAll("start_line").map(Number);
         const last = form.getAll("end_line").map(Number);
         await api(courseworkApi + "/submissions/" + row.id + "/grade", "POST", {
-            marks: form.getAll("points").map((value, index) => ({points: Number(value), note: notes[index]})),
+            marks: form.getAll("points").map((value, index) => {
+                const mark = {points: Number(value), note: notes[index]};
+                if (evidenceStarts[index] || evidenceEnds[index]) {
+                    if (!evidenceStarts[index]) throw new Error("请填写「" + task.rubric[index].label + "」的证据起始行。");
+                    mark.start_line = Number(evidenceStarts[index]);
+                    mark.end_line = Number(evidenceEnds[index] || evidenceStarts[index]);
+                    if (mark.end_line < mark.start_line) throw new Error("「" + task.rubric[index].label + "」的证据结束行早于起始行。");
+                }
+                return mark;
+            }),
             feedback: form.get("feedback"), annotations: form.getAll("annotation").map((note, index) => ({
                 start_line: first[index], end_line: last[index], note,
             })),

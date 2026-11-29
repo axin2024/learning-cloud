@@ -70,10 +70,13 @@ def run(origin):
     assert learner.call(work)["blocked_reason"] == "assignment_return_required"
     assert learner.call(work, "POST", second_answer, 409, key="second")["error"] == "assignment_return_required"
     submission = f"{base}/submissions/{first['id']}"
-    grade = dict(marks=[dict(points=30), dict(points=22, note="Needs a schedule")], feedback="Add a specific schedule",
+    grade = dict(marks=[dict(points=30), dict(points=22, note="Needs a schedule", start_line=2, end_line=2)], feedback="Add a specific schedule",
                  annotations=[dict(start_line=2, end_line=2, note="Set the inspection interval")])
     assert assistant.call(submission + "/grade", "POST", grade, 404)["error"] == "teaching_cohort_not_found"
     assert marker.call(submission + "/grade", "POST", dict(grade, annotations=[dict(start_line=3, end_line=3, note="Out of bounds")]), 422)["details"]["field"] == "start_line"
+    for evidence in [dict(start_line=1), dict(start_line=2, end_line=1), dict(start_line=1, end_line=3)]:
+        invalid = dict(grade, marks=[dict(points=30), dict(points=22, **evidence)])
+        assert marker.call(submission + "/grade", "POST", invalid, 422)["details"]["field"] == "end_line"
     assert marker.call(submission + "/grade", "POST", grade, 201)["score"] == 52
     assert marker.call(submission + "/grade", "POST", grade)["replayed"]
     assert marker.call(submission + "/grade", "POST", dict(grade, feedback="Changed"), 409)["error"] == "submission_already_graded"
@@ -96,7 +99,9 @@ def run(origin):
     assert [row["score"] for row in history] == [52, 88]
     assert [row["answer"] for row in history] == [first_answer["answer"].replace("\r\n", "\n"), second_answer["answer"]]
     assert history[0]["annotations"] == grade["annotations"] and history[0]["return_consumed_by"] == second["id"]
+    assert history[0]["rubric_marks"] == [dict(points=30, note=""), grade["marks"][1]]
     assert history[1]["marker_name"] == "assistant"
+    assert history[1]["rubric_marks"] == [dict(mark, note="") for mark in improved["marks"]]
     assert marker.call(f"{task}/submissions/{enrollment}")["items"] == history
     admin.call(f"{staff}/{assistant_id}", "PUT", {"duty": "none"})
     assert assistant.call(f"{task}/submissions/{enrollment}", status=404)["error"] == "teaching_cohort_not_found"
