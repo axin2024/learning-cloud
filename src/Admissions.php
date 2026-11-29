@@ -8,6 +8,9 @@ use PDOException;
 final readonly class Admissions
 {
     private const COHORT_FIELDS = 'id, revision_id, code, name, starts_on, ends_on, capacity, registration_open, version';
+    private const WAITLIST_POSITION = "CASE WHEN e.state='waitlisted' THEN (
+        SELECT COUNT(*) FROM enrollments w WHERE w.tenant_id=e.tenant_id AND w.cohort_id=e.cohort_id AND w.state='waitlisted' AND w.id<=e.id
+    ) END AS waitlist_position";
     private const ENROLLMENT_FIELDS = 'id, cohort_id, learner_id, state, transferred_from_id, enrolled_at, closed_at, version';
     private const OCCUPIED = "'reserved','enrolled','studying','completed'";
     private CourseEquivalences $equivalences;
@@ -98,16 +101,33 @@ final readonly class Admissions
             ? $this->paths->missing($actor->tenantId, $cohortId, $actor->accountId) : []];
     }
 
-    public function cohorts(Actor $actor, int $after): array
+    public function cohorts(Actor $actor, int $after, ?string $on = null): array
     {
+        $filter = $on === null ? '' : ' AND c.starts_on<=? AND c.ends_on>=?';
         $rows = $this->store->all(
             'SELECT c.id, c.revision_id, c.code, c.name, c.starts_on, c.ends_on, c.capacity, c.registration_open, c.version,
                     r.course_id, r.revision, r.title
                FROM cohorts c JOIN course_revisions r ON r.tenant_id=c.tenant_id AND r.id=c.revision_id
-              WHERE c.tenant_id=? AND c.id>? ORDER BY c.id LIMIT 51',
-            [$actor->tenantId, $after]
+              WHERE c.tenant_id=? AND c.id>?' . $filter . ' ORDER BY c.id LIMIT 51',
+            $on === null ? [$actor->tenantId, $after] : [$actor->tenantId, $after, $on, $on]
         );
         return $this->page($rows);
+    }
+
+    public function calendar(Actor $actor, array $input): array
+    {
+        $month = Input::string($input, 'month', 7, 7);
+        $first = Input::date(['month' => $month . '-01'], 'month');
+        $last = (new \DateTimeImmutable($first))->format('Y-m-t');
+        $days = $this->store->all(
+            'WITH RECURSIVE calendar_days(calendar_date) AS (
+                SELECT CAST(? AS DATE) UNION ALL SELECT DATE_ADD(calendar_date, INTERVAL 1 DAY) FROM calendar_days WHERE calendar_date<?
+             ) SELECT d.calendar_date AS `day`, COUNT(c.id) AS cohort_count FROM calendar_days d
+               LEFT JOIN cohorts c ON c.tenant_id=? AND c.starts_on<=d.calendar_date AND c.ends_on>=d.calendar_date
+              GROUP BY d.calendar_date ORDER BY d.calendar_date',
+            [$first, $last, $actor->tenantId]
+        );
+        return ['month' => $month, 'days' => $days];
     }
 
     public function enroll(Actor $actor, int $cohortId, array $input, string $key): array
@@ -316,7 +336,7 @@ final readonly class Admissions
     public function mine(Actor $actor, int $after): array
     {
         $rows = $this->store->all(
-            'SELECT e.id, e.cohort_id, e.state, e.enrolled_at, e.closed_at, e.version, c.name AS cohort_name, c.code AS cohort_code
+            'SELECT e.id, e.cohort_id, e.state, e.enrolled_at, e.closed_at, e.version, c.name AS cohort_name, c.code AS cohort_code, ' . self::WAITLIST_POSITION . '
                FROM enrollments e JOIN cohorts c ON c.tenant_id=e.tenant_id AND c.id=e.cohort_id
               WHERE e.tenant_id=? AND e.learner_id=? AND e.id>? ORDER BY e.id LIMIT 51',
             [$actor->tenantId, $actor->accountId, $after]
@@ -345,9 +365,7 @@ final readonly class Admissions
 
     private function ownOrManaged(Actor $actor, int $id, bool $includeWaitlistPosition = false, bool $lock = false): array
     {
-        $position = $includeWaitlistPosition ? ", CASE WHEN e.state='waitlisted' THEN (
-            SELECT COUNT(*) FROM enrollments w WHERE w.tenant_id=e.tenant_id AND w.cohort_id=e.cohort_id AND w.state='waitlisted' AND w.id<=e.id
-        ) END AS waitlist_position" : '';
+        $position = $includeWaitlistPosition ? ', ' . self::WAITLIST_POSITION : '';
         $row = $this->store->one('SELECT ' . self::ENROLLMENT_FIELDS . $position . ' FROM enrollments e WHERE e.tenant_id=? AND e.id=?' . ($lock ? ' FOR UPDATE' : ''), [$actor->tenantId, $id]);
         if ($row === null || (!$actor->managesCatalog() && $row['learner_id'] !== $actor->accountId)) {
             throw new Problem(404, 'enrollment_not_found');

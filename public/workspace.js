@@ -171,7 +171,8 @@ function manages() {
 function displayNavigation(current) {
     const entries = [["courses", "课程", showCourses], ["cohorts", "班期", showCohorts]];
     if (manages() || actor.roles.includes("learner")) entries.push(["paths", "学习路径", showLearningPaths]);
-    if (actor.roles.includes("learner")) entries.push(["mine", "我的报名", showMine], ["my-seats", "企业席位", showMySeats]);
+    if (actor.roles.includes("learner")) entries.unshift(["mine", "我的报名", showMine]);
+    if (actor.roles.includes("learner")) entries.push(["my-seats", "企业席位", showMySeats]);
     if (actor.roles.includes("admin") || actor.roles.includes("enterprise_admin")) entries.push(["companies", "企业购课", showCompanies]);
     if (manages()) entries.push(["live", "直播出勤", showLiveHub], ["reports", "课程经营", showCourseReports]);
     if (actor.roles.includes("instructor")) entries.push(["teaching", "授课班期", showTeachingCohorts]);
@@ -239,7 +240,11 @@ function table(columns, rows, emptyText) {
 }
 
 function paginated(columns, page, rows, emptyText, after, load) {
-    const surface = block("div", "surface", table(columns, rows, emptyText));
+    return pagedSurface(table(columns, rows, emptyText), page, after, load);
+}
+
+function pagedSurface(content, page, after, load) {
+    const surface = block("div", "surface", content);
     const pager = element("div", null, "pager");
     if (after) pager.append(button("回到首页", () => load(0), "quiet"));
     if (page.next_after !== null) pager.append(button("下一页", () => load(page.next_after)));
@@ -296,12 +301,16 @@ function success(message) {
 async function showCourses(after = 0) {
     await display("courses", async () => {
         const page = await api(`/api/courses?after=${after}`);
-        const rows = page.items.map((course) => [
-            manages() ? button(course.title || course.slug, () => showCourse(course.id), "row-link") : course.title,
-            course.slug, course.revision ? `v${course.revision}` : "—", badge(course.revision ? "published" : "draft"),
-        ]);
+        const cards = page.items.map(course => block("article", "course-card",
+            element("h2", course.title || course.slug),
+            block("div", "toolbar", badge(course.revision ? "published" : "draft"),
+                element("p", course.revision ? `v${course.revision} · ${course.slug}` : course.slug, "meta")),
+            element("p", `适用学习空间 ${course.tenant_name}`, "meta"),
+            ...(course.revision ? [element("p", `课程时长 ${minutes(course.duration_seconds)} · 最低有效学时 ${minutes(course.minimum_study_seconds)}`)] : []),
+            ...(course.summary ? [element("p", course.summary, "work-text")] : []),
+            ...(manages() ? [button("查看版本", () => showCourse(course.id), "row-link")] : [])));
         return [heading("课程目录", "", manages() ? button("新建课程", newCourse, "primary") : null),
-            paginated(["课程", "课程代码", "在用版本", "发布状态"], page, rows, "暂无课程。", after, showCourses)];
+            pagedSurface(cards.length ? block("div", "course-cards", ...cards) : element("p", "暂无课程。", "empty"), page, after, showCourses)];
     });
 }
 
@@ -347,14 +356,21 @@ async function showRevision(courseId, revisionId, enrollmentId = null) {
             block("div", "metrics", metric("最低有效学时", minutes(revision.minimum_study_seconds)), metric("考试通过线", revision.pass_score),
                 metric("补考成绩规则", revision.retake_mode === "highest" ? "最高分" : "最近一次")));
         const canStudy = progress && ["enrolled", "studying"].includes(progress.enrollment_state);
-        const chapters = revision.chapters.map((chapter, index) => block("article", "surface material",
+        const byChapter = new Map(progress?.chapters.map(chapter => [chapter.id, chapter]));
+        const chapters = revision.chapters.map(chapter => {
+            const current = byChapter.get(chapter.id);
+            const available = chapter.kind === "text" || (chapter.kind === "live" ? current?.live_configured : Boolean(chapter.media_url));
+            return block("article", "surface material",
             element("h3", `${chapter.ordinal}. ${chapter.title}`),
             element("p", `${{text: "阅读", recorded: "录播", live: "直播"}[chapter.kind]} · ${minutes(chapter.duration_seconds)}`, "meta"),
             element("p", chapter.content),
-            ...(canStudy ? [element("p", `累计有效学时 ${minutes(progress.chapters[index].studied_seconds)}`, "meta"),
-                button(chapter.kind === "live" ? "获取直播会话号" : "学习本章", () => showStudyChapter(enrollmentId, courseId, revisionId, chapter), "row-link")] : []),
+            ...(current ? [element("p", `累计有效学时 ${minutes(current.studied_seconds)}`, "meta")] : []),
+            ...(canStudy && available ? [button(chapter.kind === "live" ? "获取直播会话号" : "学习本章",
+                () => showStudyChapter(enrollmentId, courseId, revisionId, chapter), "row-link")] : []),
+            ...(canStudy && !available ? [element("p", chapter.kind === "live" ? "直播尚未配置。" : "录播尚未配置。", "meta")] : []),
             ...(!canStudy && chapter.media_url ? [mediaPlayer(chapter.media_url)] : []),
-            ...(chapter.rights_basis ? [element("p", `授权依据 ${chapter.rights_reference || "待核实"}`, "meta")] : [])));
+            ...(chapter.rights_basis ? [element("p", `授权依据 ${chapter.rights_reference || "待核实"}`, "meta")] : []));
+        });
         return [enrollmentId ? back("报名详情", () => showEnrollment(enrollmentId)) : back("课程版本", () => showCourse(courseId)),
             heading(revision.title, `v${revision.revision}${revision.summary ? ` · ${revision.summary}` : ""}`, tools.childElementCount ? tools : null),
             facts, block("div", "materials", ...chapters)];
@@ -409,14 +425,54 @@ function metric(label, value) {
     return block("div", "metric", element("span", label), element("strong", value));
 }
 
-async function showCohorts(after = 0) {
+let cohortCalendarDay = null;
+
+async function showCohorts(after = 0, focusId = null) {
     await display("cohorts", async () => {
-        const page = await api(`/api/cohorts?after=${after}`);
+        const day = cohortCalendarDay;
+        const filter = day ? `&on=${encodeURIComponent(day)}` : "";
+        const [page, calendar] = await Promise.all([api(`/api/cohorts?after=${after}${filter}`),
+            day ? api(`/api/cohorts/calendar?month=${encodeURIComponent(day.slice(0, 7))}`) : null]);
+        const switchTo = (value, focus) => { cohortCalendarDay = value; return showCohorts(0, focus); };
+        const today = new Date().toLocaleDateString("sv-SE", {calendar: "gregory", numberingSystem: "latn"});
+        const modes = [["列表", null], ["日历", day ?? today]].map(([label, value]) => {
+            const id = value ? "cohort-mode-calendar" : "cohort-mode-list";
+            const control = button(label, () => switchTo(value, id));
+            control.id = id;
+            control.setAttribute("aria-pressed", String(Boolean(value) === Boolean(day)));
+            return control;
+        });
+        const actions = block("div", "toolbar calendar-modes", ...modes);
+        if (manages()) actions.append(button("新建班期", () => newCohort(), "primary"));
         const rows = page.items.map((cohort) => [button(cohort.name, () => showCohort(cohort.id), "row-link"),
             `${cohort.title} · v${cohort.revision}`, `${cohort.starts_on} – ${cohort.ends_on}`, cohort.capacity, badge(cohort.registration_open ? "open" : "closed")]);
-        return [heading("班期与招生", "", manages() ? button("新建班期", () => newCohort(), "primary") : null),
+        return [heading("班期与招生", "", actions),
+            ...(calendar ? [cohortMonth(calendar, day, switchTo), element("h2", `${day} 的班期`, "section-heading")] : []),
             paginated(["班期", "课程版本", "排期", "容量", "报名状态"], page, rows, "暂无班期。", after, showCohorts)];
     });
+    if (focusId) $(focusId)?.focus({preventScroll: true});
+}
+
+function cohortMonth(calendar, selected, switchTo) {
+    const month = field("month", "班期月份", "month", calendar.month);
+    const input = month.querySelector("input");
+    input.id = "cohort-calendar-month";
+    input.addEventListener("change", () => {
+        if (input.validity.valid) void switchTo(input.value + "-01", input.id);
+    });
+    const cells = "一二三四五六日".split("").map(day => element("span", "周" + day, "meta"));
+    const offset = (new Date(calendar.month + "-01T00:00:00Z").getUTCDay() + 6) % 7;
+    for (let i = 0; i < offset; i++) cells.push(element("span"));
+    for (const entry of calendar.days) {
+        const id = "cohort-day-" + entry.day;
+        const control = button(String(Number(entry.day.slice(-2))), () => switchTo(entry.day, id), "calendar-day");
+        control.id = id;
+        control.setAttribute("aria-label", `${entry.day} · ${entry.cohort_count} 个班期`);
+        control.setAttribute("aria-pressed", String(entry.day === selected));
+        if (entry.cohort_count) control.append(element("small", `${entry.cohort_count} 班`));
+        cells.push(control);
+    }
+    return block("section", "surface form-stack", month, block("div", "calendar-days", ...cells));
 }
 
 async function newCohort(binding = null) {
@@ -508,10 +564,23 @@ function enrollLearner(cohortId) {
 
 async function showMine(after = 0) {
     await display("mine", async () => {
-        const page = await api(`/api/me/enrollments?after=${after}`);
+        const [page, resume, practicum] = await Promise.all([api(`/api/me/enrollments?after=${after}`),
+            after ? null : api("/api/study/resume"), after ? null : api("/api/practicums/my-checkpoint")]);
         const rows = page.items.map((item) => [button(item.cohort_name, () => showEnrollment(item.id), "row-link"),
-            item.cohort_code, badge(item.state), item.enrolled_at]);
-        return [heading("我的报名"), paginated(["班期", "班期代码", "状态", "入班时间（UTC）"], page, rows, "你还没有报名。", after, showMine)];
+            item.cohort_code, badge(item.state), item.waitlist_position === null ? "—" : `第 ${item.waitlist_position} 位`, item.enrolled_at]);
+        const checkpoints = [];
+        if (resume?.chapter) checkpoints.push(studyCheckpoint(resume.chapter));
+        if (practicum?.task) {
+            const task = practicum.task;
+            const due = `${task.extension_until ? "补交截止" : "任务截止"} ${courseworkTime(task.extension_until ?? task.due_at)}`;
+            const submitted = task.submitted_attempt
+                ? `当前作品第 ${task.submitted_attempt} 版 · ${courseworkTime(task.submitted_at)}` : "尚未提交作品";
+            checkpoints.push(block("section", "surface learner-checkpoint", element("h2", "岗位实训"), element("h3", task.title),
+                element("p", due), element("p", submitted, "meta"),
+                button("查看任务和交付记录", () => showPracticumTask({id: task.cohort_id, name: task.cohort_name}, false, task.id, showMine))));
+        }
+        return [heading("我的报名"), ...(checkpoints.length ? [block("div", "learner-checkpoints", ...checkpoints)] : []),
+            paginated(["班期", "班期代码", "状态", "候补顺位", "入班时间（UTC）"], page, rows, "你还没有报名。", after, showMine)];
     });
 }
 
@@ -520,6 +589,8 @@ async function showEnrollment(id, roster = null) {
         const item = await api(`/api/enrollments/${id}`);
         const cohort = await api(`/api/cohorts/${item.cohort_id}`);
         const actions = element("div", null, "toolbar");
+        const active = ["enrolled", "studying"].includes(item.state);
+        const resume = !roster && active && actor.roles.includes("learner") ? await api(`/api/study/resume/${id}`) : null;
         if (!["waitlisted", "reserved"].includes(item.state)) {
             actions.append(button("学习进度", () => showStudySummary(item, cohort, roster)));
         }
@@ -527,7 +598,7 @@ async function showEnrollment(id, roster = null) {
         if (!roster && item.enrolled_at) actions.append(button("考试与成绩", () => showMyExams(item)));
         if (item.enrolled_at) actions.append(button(roster ? "结业审核" : "结业与证书", () => showCompletion(item, cohort, roster)));
         if (["enrolled", "studying", "completed"].includes(item.state)) {
-            actions.append(button("查看课程材料", () => showRevision(cohort.course_id, cohort.revision_id, roster ? null : item.id), "primary"));
+            actions.append(button("查看课程材料", () => showRevision(cohort.course_id, cohort.revision_id, roster ? null : item.id), resume?.chapter ? "" : "primary"));
         }
         if (["enrolled", "studying"].includes(item.state)) actions.append(button("换班", () => chooseTransfer(item, roster)));
         if (item.transferred_from_id || item.state === "transferred") actions.append(button("换班回执", () => showTransferHistory(item, cohort, roster)));
@@ -543,7 +614,8 @@ async function showEnrollment(id, roster = null) {
             ...(item.waitlist_position ? [metric("候补顺位", item.waitlist_position)] : []),
             ...(item.transferred_from_id ? [metric("原报名", `#${item.transferred_from_id}`)] : [])));
         return [roster ? back("班期名册", () => showCohort(roster)) : back("我的报名", showMine),
-            heading(cohort.name, `${cohort.title} · v${cohort.revision}`, actions), status];
+            heading(cohort.name, `${cohort.title} · v${cohort.revision}`), ...(resume?.chapter ? [studyCheckpoint(resume.chapter)] : []),
+            actions, status];
     });
 }
 
@@ -590,7 +662,7 @@ function showSession(summary) {
     if (actor) {
         $("identity").textContent = `${actor.name} · ${actor.roles.map((role) => roleLabels[role]).join("、")}`;
         if (!manages() && actor.roles.includes("instructor")) return showTeachingCohorts();
-        return actor.roles.includes("learner") && !manages() ? showCohorts() : showCourses();
+        return actor.roles.includes("learner") && !manages() ? showMine() : showCourses();
     }
     activeView++;
     enrollmentKeys.clear();

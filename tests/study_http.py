@@ -55,6 +55,11 @@ def run(origin):
     assert admin.call(start_url(alice_id, video_id), "POST", status=404)["error"] == "enrollment_not_found"
     assert alice.call(start_url(alice_id, live_id), "POST", status=409)["error"] == "live_provider_not_configured"
     assert alice.call(study_url(alice_id))["studied_seconds"] == 0
+    resume = "/api/study/resume"
+    assert bob.call(f"{resume}/{alice_id}", status=404)["error"] == "enrollment_not_found"
+    assert admin.call(resume, status=403)["error"] == "learner_required"
+    assert alice.call(resume)["chapter"]["chapter_id"] == video_id
+    assert alice.call(resume)["chapter"]["opened"] == 0
     session = alice.call(start_url(alice_id, video_id), "POST")
     assert session == alice.call(start_url(alice_id, video_id), "POST")
     interval_url = f"/api/study/sessions/{session['id']}/intervals"
@@ -86,6 +91,11 @@ def run(origin):
     admin.call(binding, "PUT", {"provider_id": provider["id"]})
     live_session = alice.call(start_url(alice_id, live_id), "POST")
     assert live_session["channel"] == "live" and len(live_session["session_code"]) == 48
+    assert alice.call(resume)["chapter"]["chapter_id"] == live_id
+    assert alice.call(start_url(alice_id, video_id), "POST")["resume_second"] == 600
+    reopened = alice.call(f"{resume}/{alice_id}")["chapter"]
+    assert (reopened["chapter_id"], reopened["opened"], reopened["resume_second"]) == (video_id, 1, 600)
+    assert bob.call(resume)["chapter"]["opened"] == 0
     assert admin.call(binding, "PUT", {"provider_id": wrong["id"]}, 409)["error"] == "live_provider_already_in_use"
     assert alice.call(f"/api/study/sessions/{live_session['id']}/intervals", "POST", {"start_second": 10, "end_second": 20}, 403, "forged")["error"] == "live_provider_interval_required"
 
@@ -123,6 +133,8 @@ def run(origin):
 
     result = alice.call(f"/api/enrollments/{alice_id}/transfer", "POST", {"target_cohort_id": destination})
     assert result["state"] == "studying"
+    assert alice.call(f"{resume}/{alice_id}")["chapter"] is None
+    assert alice.call(resume)["chapter"]["enrollment_id"] == result["id"]
     assert alice.call(study_url(result["id"]))["studied_seconds"] == 760
     assert alice.call(start_url(result["id"], video_id), "POST")["resume_second"] == 600
     assert send(alice, 0, 20, "after-transfer", 409)["error"] == "enrollment_cannot_study"

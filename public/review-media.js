@@ -93,11 +93,13 @@ function reviewPreview(preview) {
         const stop = () => { clearInterval(timer); timer = null; play.textContent = "播放片段"; };
         const play = button("播放片段", () => {
             if (timer) return stop();
-            slider.value = "0";
-            show(0);
+            if (Number(slider.value) >= frames - 1) {
+                slider.value = "0";
+                show(0);
+            }
             play.textContent = "暂停";
             timer = setInterval(() => {
-                if (!container.isConnected || Number(slider.value) >= frames-1) return stop();
+                if (!container.isConnected || !container.getClientRects().length || Number(slider.value) >= frames-1) return stop();
                 slider.value = String(Number(slider.value)+1);
                 show(Number(slider.value));
             }, frameMs);

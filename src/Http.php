@@ -165,6 +165,9 @@ final class Http
     {
         $staff = new TeachingStaff($store, $accounts, $audit);
         $tasks = new Practicums($store, $staff, $audit);
+        if ($path === '/api/practicums/my-checkpoint' && $method === 'GET') {
+            return [200, ['task' => $tasks->learnerCheckpoint($actor)]];
+        }
         $evidence = new PracticumEvidence($store, $tasks, $audit);
         $write = function (string $operation, callable $apply, int $status = 201) use ($store, $actor, $path, $input): array {
             $key = Input::requestKey($_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null);
@@ -410,10 +413,13 @@ final class Http
         }
         if ($path === '/api/cohorts') {
             return match ($method) {
-                'GET' => [200, $admissions->cohorts($actor, $this->cursor())],
+                'GET' => [200, $admissions->cohorts($actor, $this->cursor(), isset($_GET['on']) ? Input::date($_GET, 'on') : null)],
                 'POST' => [201, $admissions->createCohort($actor, $input)],
                 default => $this->notFound(),
             };
+        }
+        if ($path === '/api/cohorts/calendar' && $method === 'GET') {
+            return [200, $admissions->calendar($actor, $_GET)];
         }
         if (preg_match('~\A/api/cohorts/([1-9][0-9]*)(?:/(enrollments))?\z~', $path, $parts)) {
             $cohort = $this->id($parts[1]);
@@ -539,6 +545,9 @@ final class Http
 
     private function study(Actor $actor, StudyProgress $study, LiveAttendance $attendance, string $method, string $path, array $input): array
     {
+        if ($method === 'GET' && preg_match('~\A/api/study/resume(?:/([1-9][0-9]*))?\z~', $path, $parts)) {
+            return [200, ['chapter' => $study->resume($actor, isset($parts[1]) ? $this->id($parts[1]) : null)]];
+        }
         if ($path === '/api/study/providers') {
             return match ($method) {
                 'GET' => [200, $attendance->providers($actor, $this->cursor())],

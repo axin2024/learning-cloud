@@ -22,6 +22,7 @@ async function verifyCredential(input) {
     }
     const button = form.querySelector("button");
     button.disabled = true;
+    form.setAttribute("aria-busy", "true");
     try {
         const response = await fetch("/api/verify-credential/" + encodeURIComponent(serial), {cache: "no-store", credentials: "omit"});
         if (response.status === 404) {
@@ -30,6 +31,7 @@ async function verifyCredential(input) {
         }
         if (!response.ok) throw new Error("Verification unavailable");
         const card = await response.json();
+        if (!Object.hasOwn(verifyStates, card.status)) throw new Error("Unrecognized credential status");
         const header = document.createElement("h2");
         header.textContent = verifyStates[card.status];
         header.className = "credential-" + card.status;
@@ -37,15 +39,16 @@ async function verifyCredential(input) {
         facts.className = "credential-facts";
         const utc = (value) => value.slice(0, 19) + " UTC";
         const fields = serial.startsWith("PC-") ? [
+            ["证书编号", serial],
             [card.status === "revoked" ? "失效日期" : "签发日期", card.date],
             ["当前版本", card.revision], ["岗位标准", card.title], ["认证得分", card.score],
             ["历史凭证", card.replaced ? "已替换，显示当前有效版本" : undefined],
         ] : [
             ["证书编号", card.serial],
+            ["有效期限", utc(card.expires_at)],
             ["签发机构", card.issuer_name],
             ["课程与版本", card.course_title + " · 第 " + card.course_revision + " 版"],
             ["签发日期", utc(card.issued_at)],
-            ["有效期限", utc(card.expires_at)],
         ];
         for (const [label, value] of fields) {
             if (value === undefined) continue;
@@ -61,6 +64,7 @@ async function verifyCredential(input) {
         verificationMessage("暂时无法查询，请稍后重试。");
     } finally {
         button.disabled = false;
+        form.removeAttribute("aria-busy");
     }
 }
 

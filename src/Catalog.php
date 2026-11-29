@@ -35,8 +35,10 @@ final readonly class Catalog
     {
         $visible = $actor->managesCatalog() ? '' : ' AND r.id IS NOT NULL';
         $rows = $this->store->all(
-            'SELECT c.id, c.slug, r.id AS published_revision_id, r.revision, r.title, r.summary
-               FROM courses c LEFT JOIN course_revisions r ON r.id=(
+            'SELECT c.id, c.slug, r.id AS published_revision_id, r.revision, r.title, r.summary,
+                    t.name AS tenant_name, r.minimum_study_seconds,
+                    (SELECT SUM(ch.duration_seconds) FROM chapters ch WHERE ch.tenant_id=r.tenant_id AND ch.revision_id=r.id) AS duration_seconds
+               FROM courses c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN course_revisions r ON r.id=(
                    SELECT latest.id FROM course_revisions latest
                     WHERE latest.tenant_id=c.tenant_id AND latest.course_id=c.id AND latest.published_at IS NOT NULL
                     ORDER BY latest.revision DESC LIMIT 1

@@ -18,6 +18,35 @@ final readonly class StudyProgress
         return $this->totals($actor->tenantId, $enrollmentId, $enrollment['cohort_id']) + ['enrollment_state' => $enrollment['state']];
     }
 
+    public function resume(Actor $actor, ?int $enrollmentId = null): ?array
+    {
+        if (!$actor->has('learner')) {
+            throw new Problem(403, 'learner_required');
+        }
+        if ($enrollmentId !== null) {
+            $this->requireOwner($actor, $this->enrollment($actor->tenantId, $enrollmentId));
+        }
+        return $this->store->one(
+            "SELECT e.id AS enrollment_id, c.name AS cohort_name, r.id AS revision_id, r.course_id, r.title AS course_title,
+                    ch.id AS chapter_id, ch.title AS chapter_title, ch.ordinal, s.id IS NOT NULL AS opened,
+                    COALESCE(sp.end_second, 0) AS resume_second
+               FROM enrollments e JOIN cohorts c ON c.tenant_id=e.tenant_id AND c.id=e.cohort_id
+               JOIN course_revisions r ON r.tenant_id=c.tenant_id AND r.id=c.revision_id
+               JOIN chapters ch ON ch.tenant_id=r.tenant_id AND ch.revision_id=r.id
+               LEFT JOIN chapter_media m ON m.tenant_id=ch.tenant_id AND m.chapter_id=ch.id
+               LEFT JOIN study_live_bindings b ON b.tenant_id=c.tenant_id AND b.cohort_id=c.id AND b.chapter_id=ch.id
+               LEFT JOIN study_sessions s ON s.tenant_id=e.tenant_id AND s.enrollment_id=e.id AND s.chapter_id=ch.id
+               LEFT JOIN study_spans sp ON sp.tenant_id=e.tenant_id AND sp.enrollment_id=e.id AND sp.chapter_id=ch.id AND sp.start_second=0
+              WHERE e.tenant_id=? AND e.learner_id=? AND e.state IN ('enrolled','studying')
+                AND (ch.kind='text' OR m.chapter_id IS NOT NULL OR b.chapter_id IS NOT NULL)"
+              . ($enrollmentId === null ? '' : ' AND e.id=?')
+              . ' ORDER BY COALESCE(s.last_opened_at,s.created_at) DESC, s.id DESC,
+                           (COALESCE(sp.end_second,0) < ch.duration_seconds) DESC, COALESCE(sp.end_second,0) DESC,
+                           e.id DESC, ch.ordinal LIMIT 1',
+            $enrollmentId === null ? [$actor->tenantId, $actor->accountId] : [$actor->tenantId, $actor->accountId, $enrollmentId]
+        );
+    }
+
     public function totals(int $tenantId, int $enrollmentId, int $cohortId): array
     {
         $chapters = $this->store->all(
@@ -66,10 +95,13 @@ final readonly class StudyProgress
                     $provider = $binding['provider_id'] ?? throw new Problem(409, 'live_provider_not_configured');
                 }
                 $code = bin2hex(random_bytes(24));
-                $id = $this->store->insert('INSERT INTO study_sessions (tenant_id, enrollment_id, chapter_id, provider_id, resume_code) VALUES (?, ?, ?, ?, ?)',
+                $id = $this->store->insert('INSERT INTO study_sessions (tenant_id, enrollment_id, chapter_id, provider_id, resume_code, last_opened_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(6))',
                     [$actor->tenantId, $enrollmentId, $chapterId, $provider, $code]);
                 $this->audit->record($actor, 'study_session', $id, 'started', ['enrollment_id' => $enrollmentId, 'chapter_id' => $chapterId]);
                 $session = ['id' => $id, 'resume_code' => $code];
+            } else {
+                $this->store->execute('UPDATE study_sessions SET last_opened_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?',
+                    [$actor->tenantId, $session['id']]);
             }
             $span = $this->store->one('SELECT end_second FROM study_spans WHERE tenant_id=? AND enrollment_id=? AND chapter_id=? AND start_second=0',
                 [$actor->tenantId, $enrollmentId, $chapterId]);

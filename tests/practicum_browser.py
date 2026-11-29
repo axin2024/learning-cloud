@@ -1,13 +1,40 @@
+import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import cv2
 import numpy as np
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
+from credentials_http import run as run_credentials
 from practicum_http import run
 
 origin = sys.argv[1]
+evidence_output = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+
+
+def tab_to(page, target):
+    expect(target).to_be_visible()
+    for _ in range(120):
+        if target.evaluate("element => element === document.activeElement"):
+            return
+        page.keyboard.press("Tab")
+    raise AssertionError(f"Cannot reach {target} by Tab")
+
+
+def enter(page, target):
+    tab_to(page, target)
+    page.keyboard.press("Enter")
+
+
+def capture(page, label):
+    if evidence_output:
+        page.screenshot(path=evidence_output.with_name(f"{label}-{page.viewport_size['width']}.png"), full_page=True)
+
+
 def department_checkpoint(space, secret, phase):
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome",headless=True)
@@ -29,30 +56,148 @@ def department_checkpoint(space, secret, phase):
         assert row.get_by_text("80.0" if phase=="qualified" else "72.5",exact=True).count() >= 1
         print("Department browser",phase,row.inner_text().replace("\n"," "),flush=True)
         browser.close()
-tenant, password = run(origin, department_checkpoint, Path(sys.argv[2]) if len(sys.argv)>2 else None)
+tenant, password, appeal = run(origin, department_checkpoint, evidence_output)
+public_cards = run_credentials(origin)
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel="chrome", headless=True)
     errors = []
-    def session(email):
-        page = browser.new_page()
+    def session(email, width=1440, keyboard=False):
+        page = browser.new_page(viewport={"width": width, "height": 900 if width > 400 else 820})
         page.set_default_timeout(7000)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(origin)
-        page.get_by_label("学习空间代码").fill(tenant)
-        page.get_by_label("邮箱").fill(email + "@example.test")
-        page.get_by_label("密码").fill(password)
-        page.get_by_role("button", name="登录", exact=True).click()
+        for label, value in [("学习空间代码", tenant), ("邮箱", email + "@example.test"), ("密码", password)]:
+            field = page.get_by_label(label)
+            if keyboard:
+                tab_to(page, field)
+                page.keyboard.type(value)
+            else:
+                field.fill(value)
+        activate(page, "登录", keyboard)
         page.get_by_role("button", name="退出", exact=True).wait_for()
         return page
-    def click(page, name):
-        page.get_by_role("button", name=name, exact=True).click()
-    def member_task(page):
-        click(page, "班期")
-        click(page, "spring")
-        click(page, "岗位实训")
-        click(page, "产线设备点检")
-    pupil = session("inspector")
-    member_task(pupil)
+    def activate(page, name, keyboard=False):
+        control = page.get_by_role("button", name=name, exact=True)
+        if keyboard:
+            enter(page, control)
+        else:
+            control.click()
+
+    click = activate
+
+    def member_task(page, keyboard=False):
+        for label in ("班期", "spring", "岗位实训", "产线设备点检"):
+            activate(page, label, keyboard)
+
+    def delivery_link(page, attempt):
+        return page.get_by_role("row").filter(has=page.locator("td:nth-child(2)").filter(has_text=re.compile(f"^{attempt}$"))).get_by_role(
+            "button", name="查看证据与差异")
+
+    def upload_and_deliver(page, attempt, content):
+        activate(page, "上传证据", keyboard=True)
+        dimensions = page.get_by_label("证据维度")
+        tab_to(page, dimensions)
+        codes = dimensions.locator("option").evaluate_all("options => options.map(option => option.value)")
+        page.keyboard.press("Home")
+        for _ in range(codes.index("check")):
+            page.keyboard.press("ArrowDown")
+        expect(dimensions).to_have_value("check")
+        with page.expect_file_chooser() as chooser:
+            enter(page, page.get_by_label("作品文件", exact=False))
+        chooser.value.set_files({"name": f"inspection-v{attempt}.txt", "mimeType": "text/plain", "buffer": content})
+        with page.expect_response(lambda r: r.url.endswith("/artifacts") and r.request.method == "POST") as upload:
+            activate(page, "保存", keyboard=True)
+        assert upload.value.status == 201, upload.value.text()
+        digest = upload.value.json()["digest"]
+        activate(page, "提交小组作品", keyboard=True)
+        expect(page.get_by_role("dialog").get_by_text(f"冻结第 {attempt} 次交付", exact=True)).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/submissions") and r.request.method == "POST") as finished:
+            activate(page, "保存", keyboard=True)
+        assert finished.value.status == 201, finished.value.text()
+        result = finished.value.json()
+        assert result["attempt"] == attempt
+        assert digest in [artifact["digest"] for artifact in result["evidence_manifest"]["artifacts"]]
+        return result
+
+    for width in (1440, 390):
+        learner = session("learner", width)
+        member_task(learner)
+        delivery_link(learner, 2).click()
+        click(learner, "评审与定分")
+        click(learner, "查看评审")
+        click(learner, "凭证与申诉")
+        dispute = learner.get_by_role("row").filter(has=learner.get_by_role("cell", name=str(appeal["appeal_id"]), exact=True))
+        expect(dispute.get_by_role("cell", name="已改判")).to_be_visible()
+        dispute.get_by_role("button", name="查看申诉").click()
+        expect(learner.get_by_role("heading", name=f"申诉 #{appeal['appeal_id']}")).to_be_visible()
+        expect(learner.get_by_role("heading", name="申诉证据 · 第 2 次交付")).to_be_visible()
+        expect(learner.get_by_text(f"交付编号 #{appeal['submission_id']} ·", exact=False)).to_be_visible()
+        ruling = learner.get_by_role("heading", name="复核裁定").locator("xpath=..")
+        expect(ruling.get_by_role("cell", name=appeal["reason"], exact=True)).to_be_visible()
+        expect(ruling.get_by_role("cell", name=re.compile(r"^55(?:\.0+)?$"))).to_be_visible()
+        expect(ruling.get_by_role("cell", name=re.compile(r"^80(?:\.0+)?$"))).to_be_visible()
+        for label, serial in [("v1", appeal["original_serial"]), ("v2", appeal["replacement_serial"])]:
+            expect(ruling.get_by_role("link", name=f"{label} · {serial}")).to_have_attribute("href", f"/verify?serial={serial}")
+        capture(learner, "learner-appeal")
+        learner.context.close()
+        public = browser.new_page(viewport={"width": width, "height": 820})
+        for state, serial in public_cards.items():
+            public.goto(f"{origin}/verify?serial={serial}")
+            result = public.locator("#verification-result")
+            expect(result.get_by_role("heading", name={"expired": "证书已到期", "revoked": "证书已撤销"}[state])).to_be_visible()
+            expect(result.get_by_text(serial, exact=True)).to_be_visible()
+            expect(result.get_by_role("heading", name="证书有效")).to_have_count(0)
+            assert public.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+            assert not public.context.cookies()
+            capture(public, "public-credential-" + state)
+        public.context.close()
+
+    pupil = session("inspector", 390, keyboard=True)
+    pupil.get_by_role("heading", name="我的报名").wait_for()
+    pupil.get_by_text("当前作品第 3 版", exact=False).wait_for()
+    pupil.get_by_text("任务截止", exact=False).wait_for()
+    start = pupil.get_by_role("button", name="开始学习", exact=True)
+    enter(pupil, start)
+    reading = pupil.get_by_role("heading", name="Reading", exact=True)
+    expect(reading).to_be_focused()
+    pupil.keyboard.press("Tab")
+    expect(pupil.get_by_role("button", name="开始阅读计时")).to_be_focused()
+    pupil.keyboard.press("Enter")
+    expect(pupil.locator(".material strong")).not_to_have_text("0 秒 / 10 分 0 秒")
+    with pupil.expect_response(lambda r: "/intervals" in r.url and r.request.method == "POST") as checkpoint:
+        pupil.keyboard.press("Enter")
+    assert checkpoint.value.status == 201, checkpoint.value.text()
+    assert checkpoint.value.request.post_data_json["end_second"] > 0
+    saved_progress = pupil.locator(".material strong").inner_text()
+    activate(pupil, "我的报名", keyboard=True)
+    resume = pupil.get_by_role("button", name="继续学习", exact=True)
+    expect(resume).to_be_visible()
+    assert pupil.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    enter(pupil, resume)
+    expect(reading).to_be_focused()
+    expect(pupil.locator(".material strong")).to_have_text(saved_progress)
+    capture(pupil, "learner-resume")
+    pupil.set_viewport_size({"width": 1440, "height": 940})
+    pupil.reload()
+    enter(pupil, resume)
+    expect(reading).to_be_focused()
+    expect(pupil.locator(".material strong")).to_have_text(saved_progress)
+    capture(pupil, "learner-resume")
+    pupil.set_viewport_size({"width": 320, "height": 760})
+    click(pupil, "班期")
+    click(pupil, "日历")
+    expect(pupil.get_by_role("button", name="日历", exact=True)).to_have_attribute("aria-pressed", "true")
+    pupil.get_by_label("班期月份").fill("2026-12")
+    date = pupil.get_by_role("button", name="2026-12-15 · 2 个班期", exact=True)
+    date.focus()
+    pupil.keyboard.press("Enter")
+    expect(date).to_be_focused()
+    expect(pupil.get_by_role("button", name="spring", exact=True)).to_be_visible()
+    assert pupil.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    click(pupil, "列表")
+    expect(pupil.get_by_role("button", name="spring", exact=True)).to_be_visible()
+    pupil.set_viewport_size({"width": 1440, "height": 940})
+    member_task(pupil, keyboard=True)
     pupil.get_by_text("内部材料-核查", exact=True).wait_for()
     assert pupil.get_by_text("内部材料-组长", exact=True).count() == 0
     click(pupil, "记录个人贡献")
@@ -72,16 +217,12 @@ with sync_playwright() as playwright:
     mentor.get_by_label("补交截止时刻（UTC）").fill("2030-01-01T12:00")
     click(mentor, "保存")
     mentor.get_by_text("2030-01-01 12:00:00 UTC", exact=True).wait_for()
-    click(pupil, "上传证据")
-    pupil.get_by_label("证据维度").select_option("check")
-    pupil.get_by_label("作品文件", exact=False).set_input_files({"name":"inspection.txt","mimeType":"text/plain","buffer":b"independent inspection"})
-    click(pupil, "保存")
-    pupil.get_by_role("dialog").wait_for(state="hidden")
-    click(pupil, "提交小组作品")
-    click(pupil, "保存")
-    pupil.get_by_role("button", name="查看证据与差异").nth(3).click()
+    fourth = upload_and_deliver(pupil, 4, b"independent inspection")
+    enter(pupil, delivery_link(pupil, 4))
     pupil.get_by_role("heading", name="第 4 次交付").wait_for()
     pupil.get_by_text("必交证据齐全。", exact=True).wait_for()
+    click(pupil, "我的报名")
+    pupil.get_by_text("当前作品第 4 版", exact=False).wait_for()
     admin = session("admin")
     member_task(admin)
     admin.get_by_role("button", name="查看证据与差异").first.click()
@@ -93,9 +234,11 @@ with sync_playwright() as playwright:
     decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(cv2.imdecode(np.frombuffer(qr_image, np.uint8), cv2.IMREAD_GRAYSCALE))
     assert decoded == admin.get_by_role("link", name="打开公开查验页").get_attribute("href")
     anonymous = browser.new_page()
+    anonymous.set_viewport_size({"width": 320, "height": 700})
     anonymous.goto(decoded)
     anonymous.get_by_role("heading", name="证书已撤销").wait_for()
-    assert anonymous.locator("#verification-result dt").all_text_contents() == ["失效日期"]
+    assert anonymous.locator("#verification-result dt").all_text_contents() == ["证书编号", "失效日期"]
+    assert anonymous.evaluate("document.documentElement.scrollWidth === window.innerWidth")
     judge = session("judge-three")
     click(judge, "匿名评审")
     judge.get_by_role("row").filter(has_text="裁决评委").get_by_role("button").click()
@@ -118,8 +261,14 @@ with sync_playwright() as playwright:
     case_id=created.value.json()["case_id"]
     first_judge=session("judge-one")
     reviewer=first_judge.evaluate("async () => (await api('/api/session')).actor.account_id")
-    admin.evaluate("async ([c,r]) => api('/api/practicum-reviews/cases/'+c+'/seats','PUT',{seat:'first',reviewer_id:r},crypto.randomUUID())",[case_id,reviewer])
-    first_judge.evaluate("id => showPracticumBallot(id)",case_id)
+    seat = admin.evaluate("async ([c,r]) => api('/api/practicum-reviews/cases/'+c+'/seats','PUT',{seat:'first',reviewer_id:r},crypto.randomUUID())",[case_id,reviewer])
+    first_judge.set_viewport_size({"width": 1440, "height": 900})
+    click(first_judge, "匿名评审")
+    click(first_judge, f"#{seat['review_id']}")
+    first_judge.get_by_text("作品第 4 版", exact=False).wait_for()
+    evidence = first_judge.get_by_role("heading", name="作品与证据")
+    rubric = first_judge.get_by_role("heading", name="评分量规")
+    assert evidence.bounding_box()["x"] < rubric.bounding_box()["x"]
     screen=first_judge.get_by_label("匿名证据图片")
     first_judge.wait_for_function("() => document.querySelector('canvas[aria-label=匿名证据图片]')?.getContext('2d').getImageData(0,0,1,1).data[0] === 180")
     assert screen.evaluate("c => c.width===32 && c.height===16")
@@ -127,6 +276,76 @@ with sync_playwright() as playwright:
     click(first_judge, "播放片段")
     first_judge.wait_for_function("() => Number(document.querySelector('input[aria-label=查看证据视频各帧]')?.value)>0")
     assert clip.evaluate("c => c.width===96 && c.height===64")
+    for width in (390, 320):
+        first_judge.set_viewport_size({"width": width, "height": 820})
+        expect(rubric).to_be_visible()
+        expect(evidence).to_be_hidden()
+        assert first_judge.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    plan = first_judge.get_by_role("group", name="计划", exact=True)
+    reason = plan.get_by_label("评分理由")
+    reason.fill("匿名画面与量规位置一致。")
+    plan.get_by_label("得分（0–100）").fill("81")
+    plan.get_by_role("button", name="定位计划证据 1").click()
+    target = first_judge.get_by_role("heading", name="计划 · 证据 1")
+    expect(target).to_be_focused()
+    expect(rubric).to_be_hidden()
+    expect(first_judge.get_by_text("原图左 0%，上 0%", exact=False)).to_be_visible()
+    click(first_judge, "返回评分")
+    expect(reason).to_have_value("匿名画面与量规位置一致。")
+    expect(plan.get_by_label("得分（0–100）")).to_have_value("81")
+    expect(first_judge.get_by_text("已填写 1 / 4 项")).to_be_visible()
+    for name in ("交付", "核验", "记录"):
+        group = first_judge.get_by_role("group", name=name, exact=True)
+        group.get_by_label("得分（0–100）").fill("80")
+        group.get_by_label("评分理由").fill("已定位证据并逐项核对。")
+    assert "内部材料-组长" not in first_judge.locator("#content").inner_text()
+    click(first_judge, "核对评分")
+    expect(first_judge.get_by_role("dialog").get_by_text("81", exact=True)).to_be_visible()
+    with first_judge.expect_response(lambda r: "/ballot" in r.url and r.request.method == "PUT") as locked:
+        click(first_judge, "锁定评分")
+    assert locked.value.status == 200 and locked.value.json()["scores"]["plan"]["score"] == 81
+    expect(first_judge.get_by_text("已锁定", exact=False)).to_be_visible()
+    expect(first_judge.get_by_text("81 / 100", exact=True)).to_be_visible()
+    expect(first_judge.get_by_text("匿名画面与量规位置一致。", exact=True)).to_be_visible()
+    if len(sys.argv) > 2:
+        first_judge.screenshot(path=str(Path(sys.argv[2]).with_name("v3-review-320.png")), full_page=True)
+    pupil.set_viewport_size({"width": 390, "height": 820})
+    member_task(pupil, keyboard=True)
+    activate(pupil, "申请补交", keyboard=True)
+    tab_to(pupil, pupil.get_by_label("补交原因"))
+    pupil.keyboard.insert_text("第二份复核作品")
+    activate(pupil, "保存", keyboard=True)
+    mentor.reload()
+    click(mentor, "授课班期")
+    click(mentor, "岗位实训")
+    click(mentor, "产线设备点检")
+    click(mentor, "批准补交")
+    mentor.get_by_label("补交截止时刻（UTC）").fill("2030-01-01T12:00")
+    click(mentor, "保存")
+    expect(mentor.get_by_role("row").filter(has_text="第二份复核作品")).to_contain_text("2030-01-01 12:00:00 UTC")
+    fifth = upload_and_deliver(pupil, 5, b"independent inspection with a second sensor")
+    assert fourth["submission_id"] != fifth["submission_id"] and fourth["manifest_digest"] != fifth["manifest_digest"]
+    for width in (390, 1440):
+        pupil.set_viewport_size({"width": width, "height": 820})
+        for receipt in (fourth, fifth):
+            attempt = receipt["attempt"]
+            enter(pupil, delivery_link(pupil, attempt))
+            expect(pupil.get_by_role("heading", name=f"第 {attempt} 次交付")).to_be_visible()
+            expect(pupil.get_by_text(f"清单摘要 {receipt['manifest_digest']}", exact=True)).to_be_visible()
+            capture(pupil, f"learner-delivery-{attempt}")
+            enter(pupil, pupil.get_by_role("button", name="← 产线设备点检", exact=True))
+    if evidence_output:
+        evidence_output.with_name("browser-deliveries.json").write_text(json.dumps({
+            "saved_progress": saved_progress, "versions": [
+                {"attempt": receipt["attempt"], "submission_id": receipt["submission_id"], "manifest_digest": receipt["manifest_digest"]}
+                for receipt in (fourth, fifth)
+            ], "public_cards": public_cards,
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    cold_load = os.getenv("V3_TEST_COLD_LOAD")
+    if cold_load and evidence_output:
+        options = {"project": "learning-cloud", "target": origin + "/", "selector": ".learner-checkpoint h2",
+                   "output": str(evidence_output.with_name("cold-load.json")), "storageState": pupil.context.storage_state()}
+        subprocess.run(["node", cold_load], input=json.dumps(options), text=True, encoding="utf-8", check=True)
     print("Browser passed: staff selected anonymized PNG and WebM, independent account read measured image pixels and played the clip.")
     assert not errors, errors
     print("Browser passed: learner privacy, mentor approval, third submission, registrar result and independent arbiter ballot.")

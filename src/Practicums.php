@@ -29,6 +29,32 @@ final readonly class Practicums
         return ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
     }
 
+    public function learnerCheckpoint(Actor $actor): ?array
+    {
+        if (!$actor->has('learner')) {
+            throw new Problem(403, 'learner_required');
+        }
+        return $this->store->one(
+            "SELECT p.id, p.title, p.due_at, c.id AS cohort_id, c.name AS cohort_name,
+                    s.attempt AS submitted_attempt, s.submitted_at, x.until_at AS extension_until
+               FROM practicum_assignments a JOIN practicums p ON p.tenant_id=a.tenant_id AND p.id=a.practicum_id
+               JOIN cohorts c ON c.tenant_id=p.tenant_id AND c.id=p.cohort_id
+               JOIN enrollments e ON e.tenant_id=a.tenant_id AND e.cohort_id=p.cohort_id AND e.learner_id=a.learner_id
+               LEFT JOIN practicum_submissions s ON s.id=(SELECT recent.id FROM practicum_submissions recent
+                    WHERE recent.tenant_id=a.tenant_id AND recent.practicum_id=a.practicum_id AND recent.team_id=a.team_id
+                    ORDER BY recent.attempt DESC LIMIT 1)
+               LEFT JOIN practicum_extensions x ON x.tenant_id=a.tenant_id AND x.practicum_id=a.practicum_id
+                    AND x.team_id=a.team_id AND x.attempt=COALESCE(s.attempt, 0)+1 AND x.approved_by IS NOT NULL
+              WHERE a.tenant_id=? AND a.learner_id=? AND e.state IN ('enrolled','studying','completed')
+              ORDER BY CASE WHEN e.state IN ('enrolled','studying') AND COALESCE(x.until_at,p.due_at)>=UTC_TIMESTAMP(6)
+                         THEN COALESCE(x.until_at,p.due_at) END IS NULL,
+                       CASE WHEN e.state IN ('enrolled','studying') AND COALESCE(x.until_at,p.due_at)>=UTC_TIMESTAMP(6)
+                         THEN COALESCE(x.until_at,p.due_at) END,
+                       COALESCE(x.until_at,p.due_at) DESC, p.id DESC LIMIT 1",
+            [$actor->tenantId, $actor->accountId]
+        );
+    }
+
     public function task(Actor $actor, int $id): array
     {
         return $this->store->one('SELECT p.id,p.cohort_id,p.title,p.instructions,p.sample,p.due_at,p.brief_rev,

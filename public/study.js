@@ -6,6 +6,18 @@ function studyDuration(seconds) {
     return minutes ? `${minutes} 分 ${remainder} 秒` : `${remainder} 秒`;
 }
 
+function studyCheckpoint(resume) {
+    const show = async () => {
+        const revision = await api(`/api/courses/${resume.course_id}/revisions/${resume.revision_id}`);
+        const chapter = revision.chapters.find(item => item.id === resume.chapter_id);
+        if (chapter) await showStudyChapter(resume.enrollment_id, resume.course_id, resume.revision_id, chapter);
+    };
+    return block("section", "surface learner-checkpoint", element("h2", resume.course_title),
+        element("p", `${resume.cohort_name} · 第 ${resume.ordinal} 章 ${resume.chapter_title}`),
+        ...(resume.opened || resume.resume_second ? [element("p", `已保存至 ${studyDuration(resume.resume_second)}`, "meta")] : []),
+        button(resume.opened || resume.resume_second ? "继续学习" : "开始学习", show, "primary"));
+}
+
 async function showStudySummary(item, cohort, roster) {
     await display(roster ? "cohorts" : "mine", async () => {
         const progress = await api(`/api/study/enrollments/${item.id}`);
@@ -60,7 +72,12 @@ async function showStudyChapter(enrollmentId, courseId, revisionId, chapter) {
         }
         return [back("课程材料", () => showRevision(courseId, revisionId, enrollmentId)), heading(chapter.title), panel];
     });
-    if (mount && panel.isConnected) leaveStudy = mount();
+    if (panel?.isConnected) {
+        if (mount) leaveStudy = mount();
+        const title = $("content").querySelector("h1");
+        title.tabIndex = -1;
+        title.focus();
+    }
 }
 
 function studyOutbox(session, status) {

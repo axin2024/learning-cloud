@@ -34,13 +34,14 @@
         </section>
     </main>
     <div id="workspace" class="workspace" hidden>
+        <a class="skip-link" href="#work-main">跳到主要内容</a>
         <header class="topbar">
             <div class="brand"><span class="brand-mark" aria-hidden="true">L</span>Learning Cloud</div>
             <div class="identity"><span id="identity"></span><button id="logout" type="button" class="quiet">退出</button></div>
         </header>
         <div class="work-area">
             <nav id="navigation" class="rail" aria-label="工作台导航"></nav>
-            <main id="work-main" class="work-main">
+            <main id="work-main" class="work-main" tabindex="-1">
                 <div id="notice" class="message" role="status" hidden></div>
                 <section id="content" aria-live="polite"></section>
             </main>

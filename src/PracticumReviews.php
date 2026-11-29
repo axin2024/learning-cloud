@@ -182,7 +182,7 @@ final readonly class PracticumReviews
             $dimensions = array_values(array_filter($dimensions, fn($d) => in_array($d['code'], $disputed, true)));
         }
         $own['scores'] = $own['scores'] === null ? null : json_decode($own['scores'], true, flags: JSON_THROW_ON_ERROR);
-        return $own + ['case_id' => $case, 'rubric_rev' => $rubric['rubric_rev'], 'dimensions' => $dimensions,
+        return $own + ['case_id' => $case, 'submitted_attempt' => $s['attempt'], 'rubric_rev' => $rubric['rubric_rev'], 'dimensions' => $dimensions,
             'packet' => json_decode($c['blind_packet'], true, flags: JSON_THROW_ON_ERROR)];
     }
 

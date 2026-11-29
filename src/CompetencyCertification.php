@@ -200,7 +200,7 @@ final readonly class CompetencyCertification
 
     private function evidence(Actor $actor, array $s, int $id): array
     {
-        return $this->store->one('SELECT evidence_manifest FROM practicum_submissions WHERE tenant_id=? AND id=? AND practicum_id=?
+        return $this->store->one('SELECT attempt,evidence_manifest FROM practicum_submissions WHERE tenant_id=? AND id=? AND practicum_id=?
             AND team_id=? AND rubric_id=? AND attempt>=?', [$actor->tenantId, $id, $s['practicum_id'], $s['team_id'], $s['rubric_id'], $s['attempt']])
             ?? throw new Problem(422, 'invalid_evidence_submission', ['field' => 'evidence_submission_id']);
     }
@@ -208,10 +208,11 @@ final readonly class CompetencyCertification
     public function dossier(Actor $actor, int $case, int $id): array
     {
         $s = $this->subject($actor, $case);
-        $a = $this->store->one('SELECT id,dimension_code,statement,evidence_submission_id,status,previous_score,decided_score,reason
+        $a = $this->store->one('SELECT id,dimension_code,statement,evidence_submission_id,status,previous_score,decided_score,reason,opened_at,decided_at
             FROM competency_appeals WHERE tenant_id=? AND case_id=? AND id=?', [$actor->tenantId, $case, $id])
             ?? throw new Problem(404, 'appeal_not_found');
-        $manifest = json_decode($this->evidence($actor, $s, $a['evidence_submission_id'])['evidence_manifest'], true, flags: JSON_THROW_ON_ERROR);
+        $evidence = $this->evidence($actor, $s, $a['evidence_submission_id']);
+        $manifest = json_decode($evidence['evidence_manifest'], true, flags: JSON_THROW_ON_ERROR);
         $files = array_values(array_filter($manifest['artifacts'], fn($f) => $f['dimension_code'] === $a['dimension_code']
             && ($f['scope'] === 'team' || $f['assignment_id'] === $s['assignment_id'])));
         $ballots = [];
@@ -222,7 +223,12 @@ final readonly class CompetencyCertification
                 $ballots[] = ['review_id' => $vote['id'], 'seat' => $vote['seat'], 'locked_at' => $vote['locked_at']] + $score;
             }
         }
-        return $a + ['votes' => $ballots, 'artifacts' => $files, 'practicum_id' => $s['practicum_id'], 'team_id' => $s['team_id']];
+        $credential = $a['status'] === 'amended' ? $this->store->one('SELECT k.serial,k.revision,p.serial prior_serial,p.revision prior_revision
+            FROM competency_credentials k LEFT JOIN competency_credentials p ON p.id=k.replaces_id
+                AND p.tenant_id=k.tenant_id AND p.assignment_id=k.assignment_id
+            WHERE k.tenant_id=? AND k.assignment_id=? AND k.appeal_id=?', [$actor->tenantId, $s['assignment_id'], $id]) : null;
+        return $a + ['votes' => $ballots, 'artifacts' => $files, 'practicum_id' => $s['practicum_id'], 'team_id' => $s['team_id'],
+            'evidence_attempt' => $evidence['attempt'], 'credential' => $credential];
     }
 
     public function decide(Actor $actor, int $case, int $id, array $input): array

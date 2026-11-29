@@ -1,5 +1,7 @@
 "use strict";
 
+const competencyAppealStates = {pending:"待复核", amended:"已改判", upheld:"维持原判"};
+
 function credentialQR(serial) {
     const url = new URL("/verify", location.origin);
     url.searchParams.set("serial", serial);
@@ -131,9 +133,8 @@ function showCertification(id, backToResult) {
                 field("statement", "申诉理由", "textarea")], path + "/appeals", "POST", f => ({dimension_code:f.get("dimension"),
                     evidence_submission_id:Number(f.get("evidence")),statement:f.get("statement")}), refresh)));
         }
-        const labels = {pending:"待复核", amended:"已改判", upheld:"维持原判"};
         nodes.push(table(["申诉编号", "维度", "状态", "复核"], c.appeals.map(a =>
-            [a.id, a.dimension_code, labels[a.status], button("查看申诉", () => showCompetencyAppeal(path, a.id, refresh))]), "暂无申诉。"));
+            [a.id, a.dimension_code, competencyAppealStates[a.status], button("查看申诉", () => showCompetencyAppeal(path, a.id, refresh))]), "暂无申诉。"));
         return nodes;
     });
 }
@@ -151,10 +152,25 @@ function showCompetencyAppeal(path, id, refresh) {
                     url, "PUT", f => ({decision, reason:f.get("reason"), ...(amend ? {score:Number(f.get("score"))} : {})}), refresh)));
             }
         }
+        const card = a.credential;
+        const credentialLink = (serial, revision) => {
+            const link = element("a", `v${revision} · ${serial}`);
+            link.href = "/verify?serial=" + encodeURIComponent(serial);
+            return link;
+        };
+        const review = block("section", "surface", element("h2", "复核裁定"),
+            element("p", `${competencyAppealStates[a.status]}${a.decided_at ? " · " + courseworkTime(a.decided_at) : ""}`),
+            table(["原分", "裁定分", "复核理由"], [[a.previous_score, a.decided_score ?? "待复核", a.reason ?? "—"]], ""));
+        if (card) review.append(table(["原凭证", "本次签发凭证"], [[
+            card.prior_serial ? credentialLink(card.prior_serial, card.prior_revision) : "—", credentialLink(card.serial, card.revision),
+        ]], ""));
         return [back("凭证与申诉", refresh), heading("申诉 #" + id, a.dimension_code + " · " + a.statement, tools),
-            table(["锁定记录", "得分", "评分理由"], a.votes.map(v => [v.review_id,v.score,v.reason]), ""),
-            table(["证据编号", "位置", "作品"], a.artifacts.map(v => [v.artifact_id, Object.values(v.anchor).join(" / "),
-                button("下载复核材料", () => downloadPracticumArtifact("/api/practicums/" + a.practicum_id,a.team_id,v))]), "该版本尚缺此项证据。"),
-            element("p", a.reason || "等待复核")];
+            block("section", "surface", element("h2", "原评审"),
+                table(["锁定记录", "得分", "评分理由"], a.votes.map(v => [v.review_id,v.score,v.reason]), "")),
+            block("section", "surface", element("h2", "申诉证据 · 第 " + a.evidence_attempt + " 次交付"),
+                element("p", "交付编号 #" + a.evidence_submission_id + " · " + courseworkTime(a.opened_at)),
+                table(["证据编号", "位置", "作品"], a.artifacts.map(v => [v.artifact_id, reviewEvidenceLocation(v),
+                    button("下载复核材料", () => downloadPracticumArtifact("/api/practicums/" + a.practicum_id,a.team_id,v))]), "该版本尚缺此项证据。")),
+            review];
     });
 }

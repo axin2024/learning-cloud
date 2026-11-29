@@ -82,8 +82,12 @@ def run(origin, observe=None, evidence_output=None):
     group = teacher.call(detail + "/teams", "POST", {"name": "甲班一组", "members": roster}, 201, key="assign")
     team_id = group["team_id"]
     team = f"{detail}/teams/{team_id}"
+    checkpoint = "/api/practicums/my-checkpoint"
     assert len(set(group["assignment_ids"])) == 3 and group["brief_rev"] == 1
     assert outsider.call(detail)["assignments"] == []
+    assert outsider.call(checkpoint)["task"] is None
+    assert teacher.call(checkpoint, status=403)["error"] == "learner_required"
+    assert student.call(checkpoint)["task"]["submitted_attempt"] is None
     assert [t["id"] for t in student.call(tasks)["items"]] == [task_id]
     assert [m["material"] for m in teacher.call(detail)["assignments"]] == [m["material"] for m in roster]
     for index, (member, account) in enumerate(students):
@@ -125,6 +129,7 @@ def run(origin, observe=None, evidence_output=None):
     grant = {"attempt": 1, "until_at": utc_at(40)}
     student.call(team + "/extension", "PUT", grant, 404, key="approve")
     approved = teacher.call(team + "/extension", "PUT", grant, key="approve")
+    assert student.call(checkpoint)["task"]["extension_until"] is not None
     no_shared = student.call(submit, "POST", dict(request, artifact_hashes=hashes[1:]), 422, key="no-shared")
     assert no_shared["details"]["dimensions"] == [{"code": "delivery", "name": "交付"}]
     missing = student.call(submit, "POST", request, 422, key="submit")
@@ -146,6 +151,8 @@ def run(origin, observe=None, evidence_output=None):
     student.call(team + "/extension", "POST", {"attempt": 2, "reason": "补核验记录"}, 201, key="second-request")
     teacher.call(team + "/extension", "PUT", dict(grant, attempt=2), key="second-grant")
     later = student.call(submit, "POST", second, 201, key="submit-again")
+    task_checkpoint = student.call(checkpoint)["task"]
+    assert (task_checkpoint["id"], task_checkpoint["submitted_attempt"], task_checkpoint["extension_until"]) == (task_id, 2, None)
     assert later["changes"] == {"added": [addition["artifact_id"]], "removed": [], "changed_contributions": []}
     assert later["missing_evidence"] == [] and first["manifest_digest"] != later["manifest_digest"]
     assert first == student.call(team + "/submissions/1")
@@ -173,6 +180,7 @@ def run(origin, observe=None, evidence_output=None):
     ballot = path + "/ballot"
     judge1, judge2, arbiter = [p for p, _ in judges]
     packet = judge1.call(ballot)
+    assert packet["submitted_attempt"] == 1
     for item in packet["packet"]:
         fields = {"dimension_code", "kind", "anchor", "text"}
         if item["kind"] in ("image","video"):
@@ -258,6 +266,9 @@ def run(origin, observe=None, evidence_output=None):
     replacement = admin.call(dispute, "PUT", decision, key="approve-challenge")
     assert replacement == admin.call(dispute, "PUT", decision, key="approve-challenge")
     assert replacement["replaced_credential"] == original["credential_id"] and replacement["revision"] == 2
+    settled = student.call(dispute)
+    assert settled["status"] == "amended" and settled["evidence_attempt"] == 2
+    assert settled["credential"]["serial"] == replacement["serial"] and settled["credential"]["prior_serial"] == original["serial"]
     assert public(original["serial"])["replaced"] and public(original["serial"])["revision"] == 2
     assert public(replacement["serial"])["status"] == "valid"
     other_case = score_case(first, 1, 76)
@@ -317,14 +328,17 @@ def run(origin, observe=None, evidence_output=None):
     assert manager.call(report)["qualified_count"] == 2
     print("A9-A10 passed: individual appeal with locked scores, evidence-bound amendment, successor and revoked public readback.")
     print("A11-A13 passed: deduplicated 2/3 -> 3/3 after supplemental evidence and appeal, protected small cohort, retraining 72.5 -> 80.0.")
+    appeal_evidence = {"appeal_id": new_appeal, "submission_id": later["submission_id"], "reason": decision["reason"],
+                       "original_serial": original["serial"], "replacement_serial": replacement["serial"]}
     if evidence_output is not None:
         evidence_output.write_text(json.dumps({
             "cohort_id":old, "report_plan":policy, "initial_submission_input": request, "initial_receipt":first,
             "supplement_receipt":retake, "department_before":before_supplement, "privacy_readback":hidden,
             "officer_input":decision, "appeal_receipt":granted, "department_after":after_supplement,
-            "replacement_receipt":replacement, "public_after_revocation":invalid, "after_departure":departed,
+            "replacement_receipt":replacement, "learner_appeal": appeal_evidence,
+            "public_after_revocation":invalid, "after_departure":departed,
         },ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-    return tenant, password
+    return tenant, password, appeal_evidence
 
 
 if __name__ == "__main__":

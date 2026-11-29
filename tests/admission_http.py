@@ -132,6 +132,12 @@ def run(origin):
     old = create_cohort(registrar, course, "old-class", 1)
     other = create_cohort(registrar, course, "same-version-class", 1)
     assert old["revision_id"] == other["revision_id"] == first["id"]
+    calendar = alice.call("/api/cohorts/calendar?month=2026-12")["days"]
+    assert len(calendar) == 31 and calendar[0] == {"day": "2026-12-01", "cohort_count": 2}
+    assert (calendar[14]["cohort_count"], calendar[15]["cohort_count"]) == (2, 0)
+    assert [row["id"] for row in alice.call("/api/cohorts?on=2026-12-15")["items"]] == [old["id"], other["id"]]
+    assert alice.call("/api/cohorts?on=2026-12-16")["items"] == []
+    assert alice.call("/api/cohorts/calendar?month=2026-13", status=422)["details"]["field"] == "month"
     a = enroll(alice, old["id"], "first-a")
     assert a["state"] == "enrolled" and a["enrolled_at"]
     assert enroll(alice, old["id"], "first-a", 200)["id"] == a["id"]
@@ -140,6 +146,7 @@ def run(origin):
     c = enroll(carla, old["id"], "first-c")
     assert [b["state"], c["state"]] == ["waitlisted", "waitlisted"]
     assert [b["waitlist_position"], c["waitlist_position"]] == [1, 2]
+    assert carla.call("/api/me/enrollments")["items"][0]["waitlist_position"] == 2
     assert carla.call(first_path, status=404)["error"] == "revision_not_found"
     assert bob.call(f"/api/enrollments/{a['id']}", status=404)["error"] == "enrollment_not_found"
 
@@ -162,7 +169,9 @@ def run(origin):
     assert alice.call(second_path, status=404)["error"] == "revision_not_found"
     assert dora.call(second_path)["chapters"][0]["content"] == "Issued v2 wording"
     assert dora.call(first_path, status=404)["error"] == "revision_not_found"
-    assert alice.call("/api/courses")["items"][0]["title"] == "Safety handbook v2"
+    card = alice.call("/api/courses")["items"][0]
+    assert card["title"] == "Safety handbook v2" and card["revision"] == 2
+    assert int(card["duration_seconds"]) == card["minimum_study_seconds"] == 600 and card["tenant_name"]
 
     target_fill = enroll(dora, other["id"], "fill-other")
     a_path = f"/api/enrollments/{a['id']}"

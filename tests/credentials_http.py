@@ -151,6 +151,7 @@ def run(origin):
     assert learner.call(f"/api/enrollments/{renewal}")["state"] == "completed"
     assert learner.call(tasks + "?state=completed")["items"][0]["renewed_serial"] == new["serial"]
     print("AC-13–14 passed: 600 seconds, scores 55/78, six parallel issuers, private evidence, unique retraining and renewal.")
+    return {"expired": certificate["serial"], "revoked": new["serial"]}
 
 
 if __name__ == "__main__":

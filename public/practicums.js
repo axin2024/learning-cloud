@@ -78,15 +78,15 @@ function editPracticumRubric(refresh, prior = null) {
         }, refresh);
 }
 
-function showPracticumTask(cohort, teaching, id) {
+function showPracticumTask(cohort, teaching, id, backToList = null) {
     const path = "/api/practicums/" + id;
-    const refresh = () => showPracticumTask(cohort, teaching, id);
+    const refresh = () => showPracticumTask(cohort, teaching, id, backToList);
     return display("cohorts", async () => {
         const task = await api(path);
         const own = task.assignments.find(a => a.learner_id === actor.account_id);
         const controls = element("div", null, "toolbar");
         if (task.can_assign) controls.append(button("分派任务和材料", () => assignPracticum(path, refresh)));
-        const nodes = [back("岗位实训", () => showPracticums(cohort, teaching)), heading(task.title, "截止 " + courseworkTime(task.due_at), controls),
+        const nodes = [back(backToList ? "我的报名" : "岗位实训", backToList ?? (() => showPracticums(cohort, teaching))), heading(task.title, "截止 " + courseworkTime(task.due_at), controls),
             block("div", "surface", element("h2", "任务书"), element("p", task.instructions), element("h3", "参考样例"), element("p", task.sample)),
             table(["小组", "成员编号", "职责", "独立材料", "最新贡献"], task.assignments.map(a =>
                 [a.team_name, a.learner_id, a.responsibility, a.material ?? "—", a.contribution ?? (a.revision ? "已记录" : "待记录")]), "暂无分派。")];
@@ -135,22 +135,114 @@ function showPracticumBallot(id) {
     const path = "/api/practicum-reviews/cases/" + id + "/ballot";
     return display("panel", async () => {
         const ballot = await api(path);
-        const names = new Map(ballot.dimensions.map(d => [d.code, d.name]));
-        const rows = ballot.packet.filter(e => names.has(e.dimension_code)).map(e =>
-            [names.get(e.dimension_code), Object.entries(e.anchor).map(([k,v]) => k + "=" + v).join(" "),
-                e.preview ? block("div", "form-stack", element("p", e.text), reviewPreview(e.preview)) : e.text]);
-        const vote = () => {
-            const fields = ballot.dimensions.map(d => block("fieldset", "form-stack", element("legend", d.name),
-                element("p", d.evidence_requirement), field("score", "得分", "number", "", {min:0,max:100}),
-                field("reason", "评分理由", "textarea")));
-            practicumForm("锁定独立评分", fields, path, "PUT", f => ({scores: ballot.dimensions.map((d,i) =>
-                ({code:d.code, score:Number(f.getAll("score")[i]), reason:f.getAll("reason")[i]}))}), () => showPracticumBallot(id));
+        const names = new Map(ballot.dimensions.map(dimension => [dimension.code, dimension.name]));
+        const evidenceItems = new Map();
+        const evidenceTitle = element("h2", "作品与证据");
+        const rubricTitle = element("h2", "评分量规");
+        evidenceTitle.tabIndex = rubricTitle.tabIndex = -1;
+        const evidence = block("section", "surface review-evidence", evidenceTitle);
+        const form = block("form", "form-stack review-scores", rubricTitle);
+        const rubric = block("section", "surface review-rubric", form);
+        evidence.id = "review-evidence";
+        rubric.id = "review-rubric";
+        const paneSwitch = block("div", "review-switch");
+        paneSwitch.setAttribute("role", "group");
+        paneSwitch.setAttribute("aria-label", "切换评审区域");
+        const desk = block("div", "review-desk", paneSwitch, evidence, rubric);
+        desk.dataset.reviewPane = "rubric";
+        const scroll = {evidence: 0, rubric: 0};
+        const narrow = matchMedia("(max-width: 760px)");
+        const toggles = new Map();
+        const select = (pane, target = null) => {
+            if (narrow.matches) {
+                const current = desk.dataset.reviewPane;
+                scroll[current] = window.scrollY;
+                desk.dataset.reviewPane = pane;
+                for (const [name, control] of toggles) control.setAttribute("aria-pressed", String(name === pane));
+                if (!target) window.scrollTo(0, scroll[pane]);
+            }
+            const destination = target ?? (pane === "evidence" ? evidenceTitle : rubricTitle);
+            destination.focus({preventScroll: true});
+            if (target) target.scrollIntoView({block: "nearest"});
         };
-        return [back("评审列表", showPracticumInbox), heading("匿名评审 #" + ballot.review_id, practicumSeatLabels[ballot.seat] + " · 量规 v" + ballot.rubric_rev,
-            ballot.locked_at ? null : button("逐项评分", vote, "primary")), table(["维度", "证据位置", "匿名评审材料"], rows, "本次材料无对应证据。"),
-            table(["维度", "达标门槛", "本人评分", "理由"], ballot.dimensions.map(d =>
-                [d.name, d.minimum_score, ballot.scores?.[d.code]?.score ?? "待评", ballot.scores?.[d.code]?.reason ?? "—"]), "")];
+        for (const [pane, label] of [["evidence", "查看证据"], ["rubric", "返回评分"]]) {
+            const control = button(label, () => select(pane));
+            control.setAttribute("aria-controls", "review-" + pane);
+            control.setAttribute("aria-pressed", String(pane === "rubric"));
+            toggles.set(pane, control);
+            paneSwitch.append(control);
+        }
+
+        for (const excerpt of ballot.packet.filter(item => names.has(item.dimension_code))) {
+            const matches = evidenceItems.get(excerpt.dimension_code) ?? [];
+            const title = element("h3", names.get(excerpt.dimension_code) + " · 证据 " + (matches.length + 1));
+            title.tabIndex = -1;
+            const card = block("article", "review-card", title, element("p", reviewEvidenceLocation(excerpt), "meta"),
+                element("p", excerpt.text, "work-text"));
+            if (excerpt.preview) card.append(reviewPreview(excerpt.preview));
+            evidence.append(card);
+            matches.push(title);
+            evidenceItems.set(excerpt.dimension_code, matches);
+        }
+        if (!evidenceItems.size) evidence.append(element("p", "本次材料无对应证据。", "meta"));
+
+        const status = element("p", ballot.locked_at ? `已锁定 · ${courseworkTime(ballot.locked_at)}` : "", "meta");
+        status.setAttribute("role", "status");
+        form.append(status);
+        const controls = [];
+        for (const dimension of ballot.dimensions) {
+            const criteria = `${dimension.weight_pct}% 权重${dimension.mandatory ? ` · 必须达到 ${dimension.minimum_score} 分` : ""}`;
+            const group = block("fieldset", "form-stack", element("legend", dimension.name),
+                element("p", criteria, "meta"), element("p", dimension.evidence_requirement, "work-text"));
+            const sources = evidenceItems.get(dimension.code) ?? [];
+            if (sources.length) group.append(block("div", "toolbar", ...sources.map((title, index) =>
+                button(`定位${dimension.name}证据 ${index + 1}`, () => select("evidence", title), "row-link"))));
+            else group.append(element("p", "本维度没有匿名材料。", "meta"));
+            if (ballot.locked_at) {
+                const mark = ballot.scores?.[dimension.code];
+                if (mark) group.append(element("p", `${mark.score} / 100`), element("p", mark.reason, "work-text"));
+            } else {
+                const score = field("score", "得分（0–100）", "number", "", {min: 0, max: 100});
+                const reason = field("reason", "评分理由", "textarea", "", {maxlength: 1200});
+                group.append(score, reason);
+                controls.push({dimension, score: score.querySelector("input"), reason: reason.querySelector("textarea")});
+            }
+            form.append(group);
+        }
+        if (!ballot.locked_at) {
+            const completed = () => controls.filter(({score, reason}) => score.validity.valid && reason.value.trim()).length;
+            const update = () => { status.textContent = `已填写 ${completed()} / ${controls.length} 项`; };
+            form.addEventListener("input", update);
+            update();
+            const submit = element("button", "核对评分", "primary");
+            submit.type = "submit";
+            form.append(submit);
+            const key = crypto.randomUUID();
+            form.addEventListener("submit", event => {
+                event.preventDefault();
+                const missing = controls.find(({reason}) => !reason.value.trim());
+                if (missing) {
+                    setMessage($("notice"), "请为每项评分填写理由。", true);
+                    missing.reason.focus();
+                    return;
+                }
+                const scores = controls.map(({dimension, score, reason}) => ({code: dimension.code, score: score.valueAsNumber, reason: reason.value.trim()}));
+                const receipt = controls.map(({dimension}, index) => [dimension.name, scores[index].score, scores[index].reason]);
+                openForm("锁定独立评分", [table(["维度", "得分", "理由"], receipt, "")], async () => {
+                    await api(path, "PUT", {scores}, key);
+                    return () => showPracticumBallot(id);
+                }, "锁定评分");
+            });
+        }
+        return [back("评审列表", showPracticumInbox), heading("匿名作品 #" + ballot.case_id,
+            `作品第 ${ballot.submitted_attempt} 版 · ${practicumSeatLabels[ballot.seat]} · 量规 v${ballot.rubric_rev}`), desk];
     });
+}
+
+function reviewEvidenceLocation({kind, anchor}) {
+    if (kind === "document") return `原件第 ${anchor.page} 页`;
+    if (kind === "image") return `原图左 ${anchor.x_pct}%，上 ${anchor.y_pct}% · 区域 ${anchor.width_pct}% × ${anchor.height_pct}%`;
+    return `原视频 ${(anchor.start_ms / 1000).toLocaleString("zh-CN")}–${(anchor.end_ms / 1000).toLocaleString("zh-CN")} 秒`;
 }
 
 function showPracticumCases(receipt, backToTask) {
