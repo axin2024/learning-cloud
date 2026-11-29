@@ -59,26 +59,80 @@ final readonly class SeatPurchases
         $rows = $this->store->all(
             "SELECT p.id, p.course_id, p.contract_code, p.starts_on, p.ends_on, p.total,
                     p.starts_on <= UTC_DATE() AND UTC_DATE() <= p.ends_on AS active,
-                    d.id AS department_id, d.name AS department_name,
+                    d.id AS department_id, d.name AS department_name, q.total AS purchased,
                     COUNT(CASE WHEN a.state='assigned' THEN 1 END) AS assigned,
                     COUNT(CASE WHEN a.state='activated' THEN 1 END) AS activated
                FROM seat_pools p LEFT JOIN company_departments d ON d.tenant_id=p.tenant_id AND d.company_id=p.company_id
+               LEFT JOIN seat_department_quotas q ON q.tenant_id=p.tenant_id AND q.pool_id=p.id AND q.department_id=d.id
                LEFT JOIN seat_assignments a ON a.tenant_id=p.tenant_id AND a.pool_id=p.id AND a.department_id=d.id AND a.state IN ('assigned','activated')
               WHERE p.tenant_id=? AND p.company_id=? AND p.id=?
-              GROUP BY p.id, p.course_id, p.contract_code, p.starts_on, p.ends_on, p.total, d.id, d.name ORDER BY d.id",
+              GROUP BY p.id, p.course_id, p.contract_code, p.starts_on, p.ends_on, p.total, d.id, d.name, q.total ORDER BY d.id",
             [$actor->tenantId, $companyId, $poolId]
         );
         if (!$rows) {
             throw new Problem(404, 'seat_pool_not_found');
         }
-        $pool = array_diff_key($rows[0], array_flip(['department_id', 'department_name', 'assigned', 'activated']));
+        $departmentFields = array_flip(['department_id', 'department_name', 'purchased', 'assigned', 'activated']);
+        $pool = array_diff_key($rows[0], $departmentFields);
         $departments = [];
+        $available = $sharedPurchased = $pool['total'];
+        $sharedUsed = 0;
         foreach ($rows as $row) {
             if ($row['department_id'] !== null) {
-                $departments[] = array_intersect_key($row, array_flip(['department_id', 'department_name', 'assigned', 'activated']));
+                $used = $row['assigned'] + $row['activated'];
+                $available -= $used;
+                if ($row['purchased'] === null) {
+                    $sharedUsed += $used;
+                } else {
+                    $sharedPurchased -= $row['purchased'];
+                }
+                $departments[] = array_intersect_key($row, $departmentFields) + ['used' => $used];
             }
         }
-        return $pool + ['available' => $pool['total'] - array_sum(array_column($departments, 'assigned')) - array_sum(array_column($departments, 'activated')), 'departments' => $departments];
+        $sharedAvailable = $pool['active'] ? $sharedPurchased - $sharedUsed : 0;
+        foreach ($departments as &$department) {
+            $department['available'] = !$pool['active'] ? 0 : ($department['purchased'] === null
+                ? $sharedAvailable : $department['purchased'] - $department['used']);
+        }
+        unset($department);
+        return $pool + ['available' => $available, 'shared_purchased' => $sharedPurchased,
+            'shared_available' => $sharedAvailable, 'departments' => $departments];
+    }
+
+    public function setDepartmentQuota(Actor $actor, int $companyId, int $poolId, int $departmentId, array $input): array
+    {
+        $total = Input::integer($input, 'total', 0, 100_000);
+        $expected = Input::integer($input, 'expected_total', 0, 100_000);
+        return $this->store->transaction(function () use ($actor, $companyId, $poolId, $departmentId, $total, $expected): array {
+            $this->companies->lock($actor, $companyId, true);
+            $this->requireActive($this->lockPool($actor, $companyId, $poolId));
+            $pool = $this->pool($actor, $companyId, $poolId);
+            $departments = array_column($pool['departments'], null, 'department_id');
+            $department = $departments[$departmentId] ?? throw new Problem(404, 'department_not_found');
+            $before = $department['purchased'] ?? 0;
+            if ($expected !== $before) {
+                throw new Problem(409, 'department_quota_changed');
+            }
+            if ($total !== 0 && $total < $department['used']) {
+                throw new Problem(409, 'department_quota_below_used');
+            }
+            if (max($total, $department['used']) - max($before, $department['used']) > $pool['shared_available']) {
+                throw new Problem(409, 'shared_contract_quota_exhausted');
+            }
+            $scope = [$actor->tenantId, $companyId, $poolId, $departmentId];
+            if ($total !== $before) {
+                if ($total === 0) {
+                    $this->store->execute('DELETE FROM seat_department_quotas WHERE tenant_id=? AND company_id=? AND pool_id=? AND department_id=?', $scope);
+                } else {
+                    $this->store->execute('INSERT INTO seat_department_quotas (tenant_id,company_id,pool_id,department_id,total)
+                        VALUES (?,?,?,?,?) AS quota ON DUPLICATE KEY UPDATE total=quota.total', [...$scope, $total]);
+                }
+                $this->audit->record($actor, 'seat_pool', $poolId, 'department_quota_changed', [
+                    'department_id' => $departmentId, 'previous_total' => $before, 'total' => $total,
+                ]);
+            }
+            return $this->pool($actor, $companyId, $poolId);
+        });
     }
 
     public function assign(Actor $actor, int $companyId, int $poolId, array $input, string $key): array
@@ -136,7 +190,15 @@ final readonly class SeatPurchases
             if ($cohort['course_id'] !== $pool['course_id']) {
                 throw new Problem(422, 'cohort_not_in_contract');
             }
-            $remaining = $pool['total'] - $this->seatsUsed($actor, $poolId);
+            $capacity = $this->pool($actor, $companyId, $poolId);
+            $remaining = $capacity['available'];
+            $shared = $capacity['shared_available'];
+            $dedicated = [];
+            foreach ($capacity['departments'] as $department) {
+                if ($department['purchased'] !== null) {
+                    $dedicated[$department['department_id']] = $department['available'];
+                }
+            }
             $number = $pool['next_seat_number'];
             $items = [];
             foreach ($requests as $index => $request) {
@@ -169,11 +231,20 @@ final readonly class SeatPurchases
                     if ($remaining === 0) {
                         throw new Problem(409, 'contract_quota_exhausted');
                     }
+                    $reserved = isset($dedicated[$departmentId]);
+                    if (($reserved ? $dedicated[$departmentId] : $shared) === 0) {
+                        throw new Problem(409, $reserved ? 'department_quota_exhausted' : 'shared_contract_quota_exhausted');
+                    }
                     $id = $this->store->insert('INSERT INTO seat_assignments (tenant_id, company_id, pool_id, department_id, learner_id, cohort_id, seat_number) VALUES (?, ?, ?, ?, ?, ?, ?)',
                         [$actor->tenantId, $companyId, $poolId, $departmentId, $learnerId, $cohortId, $number]);
                     $this->audit->record($actor, 'seat_assignment', $id, 'assigned', ['pool_id' => $poolId, 'department_id' => $departmentId, 'learner_id' => $learnerId, 'cohort_id' => $cohortId]);
                     $items[] = $item + ['outcome' => 'assigned', 'assignment_id' => $id, 'seat_number' => $number++];
                     $remaining--;
+                    if ($reserved) {
+                        $dedicated[$departmentId]--;
+                    } else {
+                        $shared--;
+                    }
                 } catch (Problem $error) {
                     $items[] = $item + ['outcome' => 'rejected', 'reason' => $error->reason];
                 }
@@ -303,11 +374,6 @@ final readonly class SeatPurchases
         if ($pool['starts_on'] > $today || $pool['ends_on'] < $today) {
             throw new Problem(409, 'contract_outside_validity');
         }
-    }
-
-    private function seatsUsed(Actor $actor, int $poolId): int
-    {
-        return $this->store->one("SELECT COUNT(*) AS n FROM seat_assignments WHERE tenant_id=? AND pool_id=? AND state IN ('assigned','activated')", [$actor->tenantId, $poolId])['n'];
     }
 
     private function assignment(Actor $actor, int $id): array

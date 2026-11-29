@@ -507,7 +507,7 @@ final class Http
         if ($method === 'PUT' && preg_match('~\A/api/companies/([1-9][0-9]*)/administrators/([1-9][0-9]*)\z~', $path, $parts)) {
             return [200, $companies->setAdministrator($actor, $this->id($parts[1]), $this->id($parts[2]), $input)];
         }
-        if (preg_match('~\A/api/companies/([1-9][0-9]*)/purchases/([1-9][0-9]*)(?:/(batches|assignments)(?:/([1-9][0-9]*)(?:/(reclaim|retry))?)?)?\z~', $path, $parts)) {
+        if (preg_match('~\A/api/companies/([1-9][0-9]*)/purchases/([1-9][0-9]*)(?:/(batches|assignments|department-quotas)(?:/([1-9][0-9]*)(?:/(reclaim|retry))?)?)?\z~', $path, $parts)) {
             $company = $this->id($parts[1]);
             $pool = $this->id($parts[2]);
             $resource = $parts[3] ?? '';
@@ -520,6 +520,7 @@ final class Http
                 return match ([$method, $resource, $parts[5] ?? '']) {
                     ['GET', 'batches', ''] => [200, $seats->batch($actor, $company, $pool, $id)],
                     ['POST', 'assignments', 'reclaim'] => [200, $seats->reclaim($actor, $company, $pool, $id)],
+                    ['PUT', 'department-quotas', ''] => [200, $seats->setDepartmentQuota($actor, $company, $pool, $id, $input)],
                     default => $this->notFound(),
                 };
             }

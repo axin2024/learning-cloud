@@ -152,18 +152,32 @@ async function showPool(company, id, after = 0) {
         const [pool, page] = await Promise.all([api(url), api(`${url}/assignments?after=${after}`)]);
         const actions = block("div", "toolbar", button("分配回执", () => showSeatBatches(company, pool)));
         if (pool.active) actions.append(button("批量分配", () => assignSeats(company, pool), "primary"));
-        const departments = pool.departments.map((dept) => [dept.department_name, dept.assigned + dept.activated, dept.assigned, dept.activated]);
+        const departments = pool.departments.map((dept) => [dept.department_name, dept.purchased ?? "企业共享", dept.used,
+            dept.purchased === null && pool.active ? `共享 ${dept.available}` : dept.available, dept.assigned, dept.activated,
+            pool.active ? button("调整「" + dept.department_name + "」额度", () => editDepartmentQuota(company, pool, dept, after), "row-link") : null]);
         const items = page.items.map((seat) => [seat.seat_number, seat.department_name, seat.learner_id, seat.cohort_name, badge(seat.state),
             seat.state === "assigned" ? button("回收", () => reclaimSeat(company, pool, seat, after), "row-link") : null]);
         return [back(company.name, () => showCompany(company.id)), heading(pool.contract_code, `${pool.starts_on} – ${pool.ends_on}（UTC）`, actions),
             block("div", "surface", block("div", "metrics", metric("合同已购", pool.total), metric("已分配合计", pool.total - pool.available),
-                metric("未分配", pool.available), metric("当前可分配", pool.active ? pool.available : 0),
-                metric("合同状态", pool.active ? "有效期内" : "有效期外"))), element("h2", "各部门已分配席位", "section-heading"),
-            element("p", "各部门共用同一合同的已购席位和可分配余额。"),
-            block("div", "surface", table(["部门", "已分配", "待激活", "已激活"], departments, "暂无部门。")),
+                metric("未分配", pool.available), metric("共享已购", pool.shared_purchased), metric("共享可分配", pool.shared_available),
+                metric("合同状态", pool.active ? "有效期内" : "有效期外"))), element("h2", "部门席位", "section-heading"),
+            element("p", "设有部门额度时，部门仅使用本部门的已购席位。其余部门使用同一个企业共享余额。"),
+            block("div", "surface", table(["部门", "已购", "已分配", "可用", "待激活", "已激活", "操作"], departments, "暂无部门。")),
             element("h2", "席位明细", "section-heading"), paginated(["席位号", "部门", "学员编号", "班期", "状态", "操作"], page, items, "暂无席位。", after,
                 (cursor) => showPool(company, id, cursor))];
     });
+}
+
+function editDepartmentQuota(company, pool, dept, after) {
+    const expected = dept.purchased ?? 0;
+    openForm(`调整「${dept.department_name}」额度`, [
+        element("p", `当前已分配 ${dept.used} 席，企业共享剩余 ${pool.shared_available} 席。填 0 可将部门席位归回企业共享额度。`),
+        field("total", "部门已购席位额度", "number", expected, {min: 0, max: pool.total}),
+    ], async (form) => {
+        await api(`${companyUrl(company.id)}/purchases/${pool.id}/department-quotas/${dept.department_id}`, "PUT",
+            {total: Number(form.get("total")), expected_total: expected});
+        return () => showPool(company, pool.id, after);
+    }, "保存额度");
 }
 
 function parseMemberId(value) {
