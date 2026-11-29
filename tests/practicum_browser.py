@@ -341,9 +341,17 @@ with sync_playwright() as playwright:
                 for receipt in (fourth, fifth)
             ], "public_cards": public_cards,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    visual = os.getenv("V3_TEST_VISUAL")
+    if visual and evidence_output:
+        card = '.learner-checkpoint:has(h2:text-is("岗位实训"))'
+        options = {"project": "learning-cloud", "target": origin + "/", "content": card + " h2",
+                   "control": card + " button", "output": str(evidence_output.parent / "visual"),
+                   "storageState": pupil.context.storage_state()}
+        subprocess.run(["node", visual], input=json.dumps(options), text=True, encoding="utf-8", check=True)
     cold_load = os.getenv("V3_TEST_COLD_LOAD")
     if cold_load and evidence_output:
         options = {"project": "learning-cloud", "target": origin + "/", "selector": ".learner-checkpoint h2",
+                   "expectedText": "岗位实训",
                    "output": str(evidence_output.with_name("cold-load.json")), "storageState": pupil.context.storage_state()}
         subprocess.run(["node", cold_load], input=json.dumps(options), text=True, encoding="utf-8", check=True)
     print("Browser passed: staff selected anonymized PNG and WebM, independent account read measured image pixels and played the clip.")
