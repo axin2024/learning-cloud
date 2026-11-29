@@ -8,6 +8,78 @@ function practicumForm(title, controls, path, method, payload, refresh) {
     });
 }
 
+function practicumRubricPreview(rubric) {
+    const byParent = new Map();
+    for (const dimension of rubric.dimensions) {
+        const parent = dimension.parent_code ?? null;
+        if (!byParent.has(parent)) byParent.set(parent, []);
+        byParent.get(parent).push(dimension);
+    }
+    const evidenceKinds = {document: "文档", image: "图片", video: "视频"};
+    function dimensionDetails(dimension, parentName = "") {
+        const threshold = dimension.mandatory ? `必达 ${dimension.minimum_score} 分` : "计入总分";
+        const evidence = evidenceKinds[dimension.evidence_kind] + (dimension.evidence_scope === "team" ? " · 团队" : " · 个人");
+        return [block("details", "rubric-dimension",
+            element("summary", `${dimension.name} · ${dimension.weight_pct}% · ${threshold}`),
+            ...(parentName ? [element("p", `上级能力 ${parentName}`)] : []),
+            element("p", `评分锚点 ${dimension.minimum_score} / 100 分`),
+            ...(dimension.mandatory ? [element("p", "低于此分数须补训。")] : []),
+            element("p", `证据 ${evidence}`), element("p", dimension.evidence_requirement, "work-text")),
+            ...(byParent.get(dimension.code) ?? []).flatMap(child => dimensionDetails(child, dimension.name))];
+    }
+    return block("section", "surface rubric-preview form-stack",
+        element("h2", `${rubric.title} · ${rubric.level_name} · v${rubric.rubric_rev}`),
+        element("p", `加权通过线 ${rubric.passing_score} / 100 分 · 仲裁分差 ${rubric.arbitration_gap} 分`),
+        ...(byParent.get(null) ?? []).map(group => block("section", "rubric-group",
+            element("h3", group.name), ...dimensionDetails(group))));
+}
+
+async function freezePracticumRubric(cohort, path, refresh) {
+    const versions = await allPages("/api/competency/rubrics");
+    if (!versions.length) return setMessage($("notice"), "请先发布岗位标准。");
+    const choices = versions.map(r => [r.id, r.title + " · v" + r.revision]);
+    const version = field("id", "岗位标准版本", "select", choices[0][0], {choices});
+    const select = version.querySelector("select");
+    const preview = element("div");
+    const key = crypto.randomUUID();
+    let generation = 0;
+    let reviewed = null;
+    async function update() {
+        const request = ++generation;
+        const id = Number(select.value);
+        reviewed = null;
+        const status = element("p", "正在读取评分标准。");
+        status.setAttribute("role", "status");
+        preview.replaceChildren(status);
+        try {
+            const rubric = await api("/api/competency/rubrics/" + id);
+            if (!preview.isConnected || request !== generation) return;
+            preview.replaceChildren(practicumRubricPreview(rubric));
+            reviewed = rubric.rubric_id;
+        } catch (error) {
+            if (!preview.isConnected || request !== generation) return;
+            status.textContent = errorMessage(error);
+        }
+    }
+    select.addEventListener("change", () => void update());
+    openForm("冻结本班评分标准", [element("p", `关联班期 ${cohort.name}。冻结后此班继续使用该版本。`), version, preview],
+        async (data) => {
+            const id = Number(data.get("id"));
+            if (reviewed !== id) throw new Error("请先选中一个能正常读取的评分标准版本。");
+            select.disabled = true;
+            try {
+                const receipt = await api(path, "PUT", {rubric_id: id}, key);
+                return async () => {
+                    await refresh();
+                    success(`${cohort.name}已冻结评分标准 v${receipt.rubric_rev}。`);
+                };
+            } finally {
+                select.disabled = false;
+            }
+        }, "冻结此版本");
+    await update();
+}
+
 function showPracticums(cohort, teaching, after = 0) {
     const base = "/api/competency/cohorts/" + cohort.id;
     const refresh = () => showPracticums(cohort, teaching);
@@ -20,12 +92,7 @@ function showPracticums(cohort, teaching, after = 0) {
             if (error.result?.error !== "cohort_rubric_not_found") throw error;
             const controls = element("div", null, "toolbar");
             if (manages()) controls.append(button("发布岗位标准", () => editPracticumRubric(refresh)),
-                button("选择并冻结评分标准", async () => {
-                    const choices = (await allPages("/api/competency/rubrics")).map(r => [r.id, r.title + " · v" + r.revision]);
-                    if (!choices.length) return setMessage($("notice"), "请先发布岗位标准。");
-                    practicumForm("冻结本班评分标准", [field("id", "岗位标准版本", "select", choices[0][0], {choices})],
-                        base + "/rubric", "PUT", f => ({rubric_id: Number(f.get("id"))}), refresh);
-                }));
+                button("选择并冻结评分标准", () => freezePracticumRubric(cohort, base + "/rubric", refresh)));
             return [home, heading("岗位实训", cohort.name, controls), element("p", "当前账号暂无可查看的班期评分标准。")];
         }
         const page = await api(base + "/practicums?after=" + after);
@@ -40,9 +107,7 @@ function showPracticums(cohort, teaching, after = 0) {
             courseworkTimeField("due", "截止时刻（UTC）", "")], base + "/practicums", "POST",
             f => ({title: f.get("title"), instructions: f.get("instructions"), sample: f.get("sample"), due_at: courseworkUtc(f.get("due"))}),
             result => showPracticumTask(cohort, teaching, result.practicum_id)), "primary"));
-        return [home, heading("岗位实训", rubric.title + " · " + rubric.level_name + " · v" + rubric.rubric_rev, controls),
-            table(["能力维度", "权重", "门槛", "证据要求"], rubric.dimensions.map(d =>
-                [d.name, d.weight_pct + "%", d.mandatory ? d.minimum_score : "选评", d.evidence_requirement]), ""),
+        return [home, heading("岗位实训", cohort.name, controls), practicumRubricPreview(rubric),
             paginated(["任务", "截止时刻", "任务书版本"], page, page.items.map(t =>
                 [button(t.title, () => showPracticumTask(cohort, teaching, t.id), "row-link"), courseworkTime(t.due_at), t.brief_rev]),
                 "尚未发布实训任务。", after, cursor => showPracticums(cohort, teaching, cursor))];

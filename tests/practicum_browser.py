@@ -86,6 +86,49 @@ with sync_playwright() as playwright:
 
     click = activate
 
+    admin_api = Session(origin)
+    admin_api.login(tenant, "admin@example.test", password)
+    courses = admin_api.call("/api/courses")["items"]
+    workshop = next(course["id"] for course in courses if course["slug"] == "workshop")
+    spring = next(cohort["id"] for cohort in admin_api.call("/api/cohorts")["items"] if cohort["name"] == "spring")
+    cohort_id = admin_api.call("/api/cohorts", "POST", {
+        "course_id": workshop, "code": "browser-freeze", "name": "browser-freeze", "capacity": 10,
+        "registration_open": False, "starts_on": "2030-01-01", "ends_on": "2030-01-15",
+    }, 201)["id"]
+    versions = admin_api.call("/api/competency/rubrics")["items"]
+    expected_rubric = admin_api.call(f"/api/competency/rubrics/{versions[-1]['id']}")
+    certification = session("admin", 390, keyboard=True)
+    for step in ("班期", "browser-freeze", "岗位实训", "选择并冻结评分标准"):
+        activate(certification, step, keyboard=True)
+    freeze = certification.get_by_role("dialog", name="冻结本班评分标准")
+    expect(freeze.get_by_text("关联班期 browser-freeze。冻结后此班继续使用该版本。", exact=True)).to_be_visible()
+    expect(freeze.get_by_role("heading", name="实训技术员 · 初级 · v1", exact=True)).to_be_visible()
+    picker = freeze.get_by_label("岗位标准版本")
+    tab_to(certification, picker)
+    certification.keyboard.press("ArrowDown")
+    expect(freeze.get_by_role("heading", name="实训技术员 · 初级 · v2", exact=True)).to_be_visible()
+    expect(freeze.get_by_text("加权通过线 60 / 100 分 · 仲裁分差 15 分", exact=True)).to_be_visible()
+    group = freeze.locator(".rubric-group").filter(has=certification.get_by_role("heading", name="交付", exact=True))
+    expect(group.locator("summary")).to_have_count(5)
+    for name in ("核验", "质量"):
+        summary = group.locator("summary").filter(has_text=f"{name} · 20%")
+        enter(certification, summary)
+        expect(summary.locator("..").get_by_text("评分锚点 60 / 100 分", exact=True)).to_be_visible()
+    expect(group.get_by_text("低于此分数须补训。", exact=True).filter(visible=True)).to_have_count(1)
+    capture(certification, "rubric-before-freeze")
+    lock_url = f"/api/competency/cohorts/{cohort_id}/rubric"
+    with certification.expect_response(lambda response: response.url.endswith(lock_url) and response.request.method == "PUT") as frozen:
+        activate(certification, "冻结此版本", keyboard=True)
+    assert frozen.value.ok
+    rubric_receipt = frozen.value.json()
+    assert rubric_receipt["cohort_id"] == cohort_id and rubric_receipt["rubric_rev"] == 2
+    assert rubric_receipt["required_dimensions"] == ["delivery", "plan", "check"]
+    assert rubric_receipt["rubric_id"] == expected_rubric["rubric_id"]
+    assert admin_api.call(lock_url) == rubric_receipt
+    expect(certification.get_by_role("heading", name="实训技术员 · 初级 · v2", exact=True)).to_be_visible()
+    assert admin_api.call(f"/api/competency/cohorts/{spring}/rubric")["rubric_rev"] == 1
+    certification.close()
+
     def member_task(page, keyboard=False):
         for label in ("班期", "spring", "岗位实训", "产线设备点检"):
             activate(page, label, keyboard)
@@ -371,6 +414,7 @@ with sync_playwright() as playwright:
                 {"attempt": receipt["attempt"], "submission_id": receipt["submission_id"], "manifest_digest": receipt["manifest_digest"]}
                 for receipt in (fourth, fifth)
             ], "public_cards": public_cards, "assignment_dispatch": dispatch,
+            "rubric_frozen": {field: rubric_receipt[field] for field in ("cohort_id", "rubric_rev", "required_dimensions")},
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     visual = os.getenv("V3_TEST_VISUAL")
     if visual and evidence_output:
