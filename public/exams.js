@@ -201,7 +201,7 @@ function examReadOnlyItem(item, marker) {
     return examItemCard(item, details);
 }
 
-function examEditableItem(item) {
+function examEditableItem(item, edited) {
     if (item.kind === "written") {
         const label = field("answer", "作答", "textarea", item.answer ?? "", {required: false, maxlength: 5000});
         return {item, node: examItemCard(item, [label]), read: () => label.querySelector("textarea").value.trim() || null};
@@ -210,7 +210,10 @@ function examEditableItem(item) {
         field("question-" + item.ordinal, (index + 1) + ". " + option, item.kind === "single" ? "radio" : "checkbox", "", {required: false})));
     const controls = Array.from(options.querySelectorAll("input"));
     controls.forEach((input, index) => { input.checked = item.answer?.includes(index + 1) ?? false; });
-    const clear = button("清空本题", () => { for (const input of controls) input.checked = false; }, "quiet");
+    const clear = button("清空本题", () => {
+        for (const input of controls) input.checked = false;
+        edited();
+    }, "quiet");
     return {item, node: examItemCard(item, [options, clear]), read: () => {
         const answers = controls.flatMap((input, index) => input.checked ? [index + 1] : []);
         return answers.length ? answers : null;
@@ -240,32 +243,48 @@ async function showExamAttempt(enrollment, id) {
 
 function examAnswerSheet(enrollment, path, attempt) {
     const view = activeView;
-    const items = attempt.items.map(examEditableItem);
     const status = element("p", "当前为服务器已保存的答卷。", "meta");
+    status.setAttribute("role", "status");
     const remaining = element("strong", "");
+    const clock = block("span", "", document.createTextNode("剩余 "), remaining);
+    clock.setAttribute("role", "timer");
+    clock.setAttribute("aria-label", "剩余答题时间");
     const timer = Date.parse(attempt.deadline_at.replace(" ", "T").slice(0, 23) + "Z")
         - Date.parse(attempt.server_time.replace(" ", "T").slice(0, 23) + "Z");
     const started = performance.now();
-    const initial = new Map(items.map(({item}) => [item.ordinal, JSON.stringify(item.answer)]));
+    const initial = new Map(attempt.items.map(item => [item.ordinal, JSON.stringify(item.answer)]));
+    const edited = () => {
+        const message = changes().length ? "有修改尚未保存。" : "答案与服务器保存内容一致。";
+        if (status.textContent !== message) setMessage(status, message);
+    };
+    const items = attempt.items.map(item => examEditableItem(item, edited));
+    const changes = () => items.map(({item, read}) => ({ordinal: item.ordinal, answer: read()}))
+        .filter(({ordinal, answer}) => JSON.stringify(answer) !== initial.get(ordinal));
     let version = attempt.answer_version;
     let busy = false;
     const update = async (submit) => {
         if (busy) return;
         busy = true;
         inputs.inert = true;
+        const pending = changes();
+        let answersSaved = pending.length === 0;
         try {
-            const changes = items.map(({item, read}) => ({ordinal: item.ordinal, answer: read()}))
-                .filter(({ordinal, answer}) => JSON.stringify(answer) !== initial.get(ordinal));
-            if (changes.length) {
-                const saved = await api(path + "/answers", "PUT", {answer_version: version, answers: changes});
+            if (pending.length) {
+                setMessage(status, "正在保存答题进度。");
+                const saved = await api(path + "/answers", "PUT", {answer_version: version, answers: pending});
                 version = saved.answer_version;
-                changes.forEach(({ordinal, answer}) => initial.set(ordinal, JSON.stringify(answer)));
+                pending.forEach(({ordinal, answer}) => initial.set(ordinal, JSON.stringify(answer)));
+                answersSaved = true;
             }
             setMessage(status, "已保存答题进度。");
             if (submit) {
+                setMessage(status, "答题进度已保存，正在交卷。");
                 await api(path + "/submit", "POST", {answer_version: version});
                 if (panel.isConnected && view === activeView) await showExamAttempt(enrollment, attempt.id);
             }
+        } catch (error) {
+            setMessage(status, answersSaved ? "答题进度已保存，交卷结果尚未确认。" : "保存失败，当前修改仍在本页。", true);
+            throw error;
         } finally {
             busy = false;
             inputs.inert = false;
@@ -275,8 +294,9 @@ function examAnswerSheet(enrollment, path, attempt) {
     const submit = button("交卷", () => openForm("确认交卷", [element("p", "保存当前答案后交卷，交卷后无法再修改。")],
         async () => () => update(true), "确认交卷"), "primary");
     const inputs = block("div", "", ...items.map(({node}) => node));
+    inputs.addEventListener("input", edited);
     const panel = block("section", "", block("div", "surface exam-toolbar", block("div", "toolbar",
-        block("span", "", document.createTextNode("剩余 "), remaining), block("div", "toolbar", save, submit)), status), inputs);
+        clock, block("div", "toolbar", save, submit)), status), inputs);
     const tick = () => {
         const seconds = Math.max(0, Math.ceil((timer - (performance.now() - started)) / 1000));
         remaining.textContent = Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒";
