@@ -139,6 +139,7 @@ with sync_playwright() as playwright:
 
     def upload_and_deliver(page, attempt, content):
         activate(page, "上传证据", keyboard=True)
+        dialog = page.get_by_role("dialog")
         dimensions = page.get_by_label("证据维度")
         tab_to(page, dimensions)
         codes = dimensions.locator("option").evaluate_all("options => options.map(option => option.value)")
@@ -146,15 +147,59 @@ with sync_playwright() as playwright:
         for _ in range(codes.index("check")):
             page.keyboard.press("ArrowDown")
         expect(dimensions).to_have_value("check")
+        filename = f"inspection-v{attempt}.txt"
+        file_input = page.get_by_label("作品文件", exact=False)
         with page.expect_file_chooser() as chooser:
-            enter(page, page.get_by_label("作品文件", exact=False))
-        chooser.value.set_files({"name": f"inspection-v{attempt}.txt", "mimeType": "text/plain", "buffer": content})
-        with page.expect_response(lambda r: r.url.endswith("/artifacts") and r.request.method == "POST") as upload:
-            activate(page, "保存", keyboard=True)
+            enter(page, file_input)
+        chooser.value.set_files({"name": "oversize.txt", "mimeType": "text/plain", "buffer": b"x" * 2097153})
+        activate(page, "保存", keyboard=True)
+        expect(dialog.get_by_role("status")).to_have_text("oversize.txt · 上传失败")
+        expect(dialog.get_by_role("alert")).to_contain_text("最大 2 MiB")
+
+        file_input.set_input_files({"name": filename, "mimeType": "text/plain", "buffer": content})
+        expect(dialog.get_by_role("status")).to_have_text(f"{filename} · 待上传")
+        first = {}
+        pattern = "**/artifacts"
+
+        def lose_response(route):
+            assert route.request.method == "POST"
+            remote = route.fetch()
+            assert remote.status == 201, remote.text()
+            first.update(receipt=remote.json(), url=route.request.url, key=route.request.headers["idempotency-key"])
+            route.abort("failed")
+
+        page.route(pattern, lose_response, times=1)
+        activate(page, "保存", keyboard=True)
+        expect(dialog.get_by_role("status")).to_have_text(f"{filename} · 上传失败")
+        expect(dialog.get_by_role("alert")).to_have_text("暂时无法连接服务器，请重试。")
+        capture(page, "learner-upload-failed")
+        expect(file_input).to_be_enabled()
+        progress = dialog.get_by_role("progressbar", name="文件上传进度")
+        network = page.context.new_cdp_session(page)
+        network.send("Network.enable")
+        network.send("Network.emulateNetworkConditions", {"offline": False, "latency": 30, "downloadThroughput": -1, "uploadThroughput": 160000})
+        try:
+            with page.expect_response(lambda r: r.url == first["url"] and r.request.method == "POST") as upload:
+                activate(page, "保存", keyboard=True)
+                expect(progress).to_be_visible()
+                page.wait_for_function("() => { const meter = document.querySelector('.practicum-upload-progress'); return !meter.hidden && meter.value > 0 && meter.value < 100; }")
+                capture(page, "learner-upload-progress")
+        finally:
+            network.send("Network.emulateNetworkConditions", {"offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1})
+            network.detach()
         assert upload.value.status == 201, upload.value.text()
-        digest = upload.value.json()["digest"]
+        assert upload.value.request.headers["idempotency-key"] == first["key"]
+        artifact = upload.value.json()
+        assert artifact == first["receipt"]
+        digest = artifact["digest"]
+        drafts = page.request.get(first["url"]).json()["items"]
+        assert [draft["artifact_id"] for draft in drafts if draft["digest"] == digest] == [artifact["artifact_id"]]
+        expect(page.get_by_text(f"{filename} · 已接收，证据 #{artifact['artifact_id']}", exact=True)).to_be_visible()
         activate(page, "提交小组作品", keyboard=True)
-        expect(page.get_by_role("dialog").get_by_text(f"冻结第 {attempt} 次交付", exact=True)).to_be_visible()
+        expect(dialog.get_by_text(f"冻结第 {attempt} 次交付", exact=True)).to_be_visible()
+        expect(dialog.get_by_text(f"作品第 {attempt} 版 · 量规 v1", exact=True)).to_be_visible()
+        expect(dialog.get_by_text(f"证据 #{artifact['artifact_id']} · 原件第 1 页", exact=True)).to_be_visible()
+        capture(page, "learner-upload-preview")
         with page.expect_response(lambda r: r.url.endswith("/submissions") and r.request.method == "POST") as finished:
             activate(page, "保存", keyboard=True)
         assert finished.value.status == 201, finished.value.text()
@@ -261,7 +306,7 @@ with sync_playwright() as playwright:
     mentor.get_by_label("补交截止时刻（UTC）").fill("2030-01-01T12:00")
     click(mentor, "保存")
     mentor.get_by_text("2030-01-01 12:00:00 UTC", exact=True).wait_for()
-    fourth = upload_and_deliver(pupil, 4, b"independent inspection")
+    fourth = upload_and_deliver(pupil, 4, b"independent inspection\n" * 30000)
     enter(pupil, delivery_link(pupil, 4))
     pupil.get_by_role("heading", name="第 4 次交付").wait_for()
     pupil.get_by_text("必交证据齐全。", exact=True).wait_for()
@@ -367,7 +412,7 @@ with sync_playwright() as playwright:
     mentor.get_by_label("补交截止时刻（UTC）").fill("2030-01-01T12:00")
     click(mentor, "保存")
     expect(mentor.get_by_role("row").filter(has_text="第二份复核作品")).to_contain_text("2030-01-01 12:00:00 UTC")
-    fifth = upload_and_deliver(pupil, 5, b"independent inspection with a second sensor")
+    fifth = upload_and_deliver(pupil, 5, b"independent inspection with a second sensor\n" * 16000)
     assert fourth["submission_id"] != fifth["submission_id"] and fourth["manifest_digest"] != fifth["manifest_digest"]
     for width in (390, 1440):
         pupil.set_viewport_size({"width": width, "height": 820})

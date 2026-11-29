@@ -90,6 +90,10 @@ dialog::backdrop { background: #132a237f; }
 .dialog-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
 .dialog-actions { display: flex; justify-content: flex-end; }
 .form-stack { display: grid; gap: 13px; }
+.practicum-upload-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.practicum-upload-progress { width: 100%; accent-color: var(--green); }
+.practicum-file-status { overflow-wrap: anywhere; }
+.practicum-freeze-evidence ul { margin: .4rem 0 0; }
 label { display: grid; gap: 5px; font-weight: 630; font-size: .89rem; }
 input, select, textarea { width: 100%; min-width: 0; background: var(--paper); color: var(--ink); border: 1px solid #b4c5ba; padding: 9px 10px; font-weight: 400; min-height: 42px; }
 textarea { min-height: 86px; resize: vertical; }

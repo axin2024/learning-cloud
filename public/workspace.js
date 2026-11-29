@@ -12,6 +12,7 @@ const errorLabels = {
     request_key_conflict: "这次提交的内容已更改，请重新打开窗口。", late_approval_required: "已超过截止时刻，请先申请本次补交并等待导师批准。",
     pending_extension_required: "当前没有待批准的补交申请。", extension_already_requested: "本次提交已经申请补交。",
     invalid_extension_deadline: "补交截止时刻须晚于现在和原截止时刻。", invalid_artifact: "请选择非空作品文件，最大 2 MiB。",
+    artifact_read_failed: "无法读取该文件，请重新选择。",
     contribution_revision_changed: "个人贡献已更新，请刷新后再编辑。", weights_must_total_100: "各维度的权重之和须为 100%。",
     invalid_credentials: "学习空间、邮箱或密码有误。", login_required: "登录已过期，请重新登录。",
     invalid_csrf_token: "页面验证已过期，请刷新后重试。", invalid_input: "请检查填写内容。",

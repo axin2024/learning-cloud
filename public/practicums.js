@@ -420,6 +420,15 @@ async function assignPracticum(path, cohort, task, refresh) {
 function editPracticumArtifact(team, dimensions, refresh) {
     const dimension = field("code", "证据维度", "select", dimensions[0].code, {choices: dimensions.map(d => [d.code, d.name])});
     const anchors = element("div", null, "form-stack");
+    const fileField = field("file", "作品文件（最大 2 MiB）", "file");
+    const fileInput = fileField.querySelector("input");
+    const status = element("p", "", "meta practicum-file-status");
+    status.setAttribute("role", "status");
+    const progress = element("progress", "", "practicum-upload-progress");
+    progress.max = 100;
+    progress.hidden = true;
+    progress.setAttribute("aria-label", "文件上传进度");
+    const entry = block("fieldset", "form-stack practicum-upload-fields", dimension, fileField, anchors);
     const select = dimension.querySelector("select");
     const locations = {document: [["page","页码",1,100000]], image: [["x_pct","左侧（%）",0,99],["y_pct","顶部（%）",0,99],
         ["width_pct","宽度（%）",1,100],["height_pct","高度（%）",1,100]], video: [["start_ms","起点（毫秒）",0,86400000],["end_ms","终点（毫秒）",1,86400001]]};
@@ -428,18 +437,72 @@ function editPracticumArtifact(team, dimensions, refresh) {
         anchors.replaceChildren(...locations[kind()].map(([name,label,min,max]) => field(name, label, "number", min, {min,max})));
     }
     select.addEventListener("change", update);
+    fileInput.addEventListener("change", () => {
+        status.textContent = fileInput.files.length ? `${fileInput.files[0].name} · 待上传` : "";
+        progress.hidden = true;
+    });
     update();
-    practicumForm("上传并标注证据", [dimension, field("file", "作品文件（最大 2 MiB）", "file"), anchors], team + "/artifacts", "POST", async f => {
+    const key = crypto.randomUUID();
+    openForm("上传并标注证据", [entry, status, progress], async f => {
         const file = f.get("file");
-        if (!file.size || file.size > 2097152) throw Object.assign(new Error(), {result: {error: "invalid_artifact"}});
-        const data = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result.split(",")[1]);
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
+        entry.disabled = true;
+        try {
+            if (!file.size || file.size > 2097152) throw Object.assign(new Error(), {result: {error: "invalid_artifact"}});
+            status.textContent = `${file.name} · 正在读取`;
+            progress.hidden = false;
+            progress.removeAttribute("value");
+            const data = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result.split(",")[1]);
+                reader.onerror = () => reject(Object.assign(new Error(), {result: {error: "artifact_read_failed"}}));
+                reader.readAsDataURL(file);
+            });
+            const body = JSON.stringify({dimension_code: f.get("code"), content_base64: data,
+                anchor: Object.fromEntries(locations[kind()].map(([name]) => [name, Number(f.get(name))]))});
+            status.textContent = `${file.name} · 正在上传`;
+            const receipt = await uploadPracticumArtifact(team + "/artifacts", body, key, progress, () => {
+                status.textContent = `${file.name} · 已传输，等待服务器校验`;
+            });
+            status.textContent = `${file.name} · 已接收，证据 #${receipt.artifact_id}`;
+            return async () => {
+                await refresh(receipt);
+                success(status.textContent);
+            };
+        } catch (error) {
+            status.textContent = `${file.name} · 上传失败`;
+            progress.hidden = true;
+            throw error;
+        } finally {
+            entry.disabled = false;
+        }
+    });
+}
+
+function uploadPracticumArtifact(path, body, key, progress, uploaded) {
+    return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.upload.addEventListener("progress", event => {
+            if (event.lengthComputable) progress.value = Math.floor(100 * event.loaded / event.total);
         });
-        return {dimension_code: f.get("code"), content_base64: data, anchor: Object.fromEntries(locations[kind()].map(([k]) => [k, Number(f.get(k))]))};
-    }, refresh);
+        request.upload.addEventListener("load", () => {
+            progress.value = 100;
+            uploaded();
+        });
+        request.addEventListener("load", () => {
+            const result = request.response;
+            if (request.status >= 200 && request.status < 300 && result?.artifact_id) resolve(result);
+            else reject(Object.assign(new Error(), {result: result?.error ? result : undefined}));
+        });
+        for (const event of ["error", "timeout", "abort"]) request.addEventListener(event, () => reject(new Error()));
+        request.open("POST", path);
+        request.responseType = "json";
+        request.timeout = 120000;
+        request.setRequestHeader("Accept", "application/json");
+        request.setRequestHeader("Content-Type", "application/json");
+        request.setRequestHeader("X-CSRF-Token", csrf);
+        request.setRequestHeader("Idempotency-Key", key);
+        request.send(body);
+    });
 }
 
 async function selectPracticumArtifacts(path, team, id, revision, attempt, refresh) {
@@ -448,13 +511,16 @@ async function selectPracticumArtifacts(path, team, id, revision, attempt, refre
     const grouped = new Map();
     for (const a of items) {
         if (!grouped.has(a.digest)) grouped.set(a.digest, []);
-        grouped.get(a.digest).push(a.dimension_code);
+        grouped.get(a.digest).push(a);
     }
-    const controls = Array.from(grouped, ([digest, codes]) => {
-        const label = field("hash", codes.join("、") + " · " + digest.slice(7, 23), "checkbox", true, {required: false});
+    const controls = Array.from(grouped, ([digest, artifacts]) => {
+        const codes = artifacts.map(item => item.dimension_code).join("、");
+        const label = field("hash", codes + " · " + digest.slice(7, 23), "checkbox", true, {required: false});
         label.querySelector("input").value = digest;
-        return label;
+        const locations = artifacts.map(item => element("li", `证据 #${item.artifact_id} · ${reviewEvidenceLocation(item)}`));
+        return block("div", "practicum-freeze-evidence", label, block("ul", "meta", ...locations));
     });
-    practicumForm("冻结第 " + attempt + " 次交付", controls, path + "/submissions", "POST",
+    const summary = element("p", `作品第 ${attempt} 版 · 量规 v${revision}`);
+    practicumForm("冻结第 " + attempt + " 次交付", [summary, ...controls], path + "/submissions", "POST",
         f => ({team_id: id, rubric_rev: revision, attempt, artifact_hashes: f.getAll("hash")}), refresh);
 }
