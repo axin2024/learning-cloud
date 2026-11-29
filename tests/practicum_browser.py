@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 from credentials_http import run as run_credentials
+from admission_http import Session, create_member, enroll
 from practicum_http import run
 
 origin = sys.argv[1]
@@ -334,12 +335,42 @@ with sync_playwright() as playwright:
             expect(pupil.get_by_text(f"清单摘要 {receipt['manifest_digest']}", exact=True)).to_be_visible()
             capture(pupil, f"learner-delivery-{attempt}")
             enter(pupil, pupil.get_by_role("button", name="← 产线设备点检", exact=True))
+    admin = Session(origin)
+    admin.login(tenant, "admin@example.test", password)
+    cohort_id = next(item["id"] for item in admin.call("/api/cohorts")["items"] if item["name"] == "spring")
+    trainee, _ = create_member(admin, origin, tenant, password, "browser-dispatch", ["learner"])
+    enroll(trainee, cohort_id, "join-browser-dispatch")
+    mentor.set_viewport_size({"width": 390, "height": 820})
+    activate(mentor, "分派任务和材料", keyboard=True)
+    dialog = mentor.get_by_role("dialog")
+    expect(dialog.get_by_text("产线设备点检 · 任务书 v1", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("岗位标准 实训技术员 · 量规 v1", exact=True)).to_be_visible()
+    expect(dialog.get_by_text(re.compile(r"^班期 spring · 截止 .+ UTC$"))).to_be_visible()
+    expect(dialog.get_by_text("每名组员须记录个人贡献。", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("status")).to_have_text("1 名组员 · 至少 3 件证据 · 小组必交 1 件，每人必交 2 件")
+    activate(mentor, "增加组员", keyboard=True)
+    expect(dialog.get_by_role("status")).to_have_text("2 名组员 · 至少 5 件证据 · 小组必交 1 件，每人必交 2 件")
+    dialog.get_by_label("组名或个人任务名").fill("浏览器复验组")
+    for index, duty in enumerate(("复查传感器", "整理点检记录")):
+        member = dialog.get_by_role("group", name="组员").nth(index)
+        member.get_by_label("职责").fill(duty)
+        member.get_by_label("独立材料").fill("演示材料 · " + duty)
+    capture(mentor, "assignment-preview")
+    with mentor.expect_response(lambda r: r.url.endswith("/teams") and r.request.method == "POST") as assigned:
+        activate(mentor, "保存", keyboard=True)
+    assert assigned.value.status == 201, assigned.value.text()
+    dispatch = assigned.value.json()
+    assert dispatch["brief_rev"] == 1 and len(set(dispatch["assignment_ids"])) == 2
+    assigned_rows = mentor.get_by_role("row").filter(has_text="浏览器复验组")
+    expect(assigned_rows).to_have_count(2)
+    assert "演示材料 · 复查传感器" in assigned_rows.first.inner_text()
+    assert "演示材料 · 整理点检记录" in assigned_rows.last.inner_text()
     if evidence_output:
         evidence_output.with_name("browser-deliveries.json").write_text(json.dumps({
             "saved_progress": saved_progress, "versions": [
                 {"attempt": receipt["attempt"], "submission_id": receipt["submission_id"], "manifest_digest": receipt["manifest_digest"]}
                 for receipt in (fourth, fifth)
-            ], "public_cards": public_cards,
+            ], "public_cards": public_cards, "assignment_dispatch": dispatch,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     visual = os.getenv("V3_TEST_VISUAL")
     if visual and evidence_output:

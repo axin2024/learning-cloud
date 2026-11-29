@@ -85,7 +85,7 @@ function showPracticumTask(cohort, teaching, id, backToList = null) {
         const task = await api(path);
         const own = task.assignments.find(a => a.learner_id === actor.account_id);
         const controls = element("div", null, "toolbar");
-        if (task.can_assign) controls.append(button("分派任务和材料", () => assignPracticum(path, refresh)));
+        if (task.can_assign) controls.append(button("分派任务和材料", () => assignPracticum(path, cohort, task, refresh)));
         const nodes = [back(backToList ? "我的报名" : "岗位实训", backToList ?? (() => showPracticums(cohort, teaching))), heading(task.title, "截止 " + courseworkTime(task.due_at), controls),
             block("div", "surface", element("h2", "任务书"), element("p", task.instructions), element("h3", "参考样例"), element("p", task.sample)),
             table(["小组", "成员编号", "职责", "独立材料", "最新贡献"], task.assignments.map(a =>
@@ -314,20 +314,40 @@ async function downloadPracticumArtifact(path, team, artifact) {
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
-async function assignPracticum(path, refresh) {
-    const candidates = await allPages(path + "/candidates");
+async function assignPracticum(path, cohort, task, refresh) {
+    const [candidates, rubric] = await Promise.all([allPages(path + "/candidates"), api(`/api/competency/cohorts/${cohort.id}/rubric`)]);
     if (!candidates.length) return setMessage($("notice"), "当前班期没有待分派的在读学员。");
     const choices = candidates.map(a => [a.id, a.name]);
+    const required = rubric.dimensions.filter(d => d.mandatory);
+    const teamRequired = required.filter(d => d.evidence_scope === "team").length;
+    const personalRequired = required.length - teamRequired;
     const members = element("div", null, "form-stack");
+    const evidence = element("p", null, "meta");
+    evidence.setAttribute("role", "status");
+    function updateEvidence() {
+        const count = members.childElementCount;
+        const total = Math.max(1, teamRequired + personalRequired * count);
+        evidence.textContent = `${count} 名组员 · 至少 ${total} 件证据 · 小组必交 ${teamRequired} 件，每人必交 ${personalRequired} 件`;
+    }
     function add() {
-        if (members.childElementCount >= candidates.length) return;
+        if (members.childElementCount >= Math.min(candidates.length, 50)) return;
         const row = block("fieldset", "form-stack", element("legend", "组员"), field("learner", "学员", "select", choices[members.childElementCount][0], {choices}),
             field("role", "职责"), field("material", "独立材料", "textarea"));
-        row.append(button("移除", () => { if (members.childElementCount > 1) row.remove(); }));
+        row.append(button("移除", () => {
+            if (members.childElementCount > 1) {
+                row.remove();
+                updateEvidence();
+            }
+        }));
         members.append(row);
+        updateEvidence();
     }
     add();
-    practicumForm("分派任务", [field("name", "组名或个人任务名"), members, button("增加组员", add)], path + "/teams", "POST",
+    const context = block("div", "surface", element("p", `${task.title} · 任务书 v${task.brief_rev}`),
+        element("p", `岗位标准 ${rubric.title} · 量规 v${rubric.rubric_rev}`),
+        element("p", `班期 ${cohort.name} · 截止 ${courseworkTime(task.due_at)}`), evidence,
+        element("p", "每名组员须记录个人贡献。", "meta"));
+    practicumForm("分派任务", [context, field("name", "组名或个人任务名"), members, button("增加组员", add)], path + "/teams", "POST",
         f => ({name: f.get("name"), members: f.getAll("learner").map((id, i) => ({learner_id: Number(id),
             responsibility: f.getAll("role")[i], material: f.getAll("material")[i]}))}), refresh);
 }
