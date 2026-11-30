@@ -3,11 +3,13 @@ declare(strict_types=1);
 
 use LearningCloud\Accounts;
 use LearningCloud\CompetencyRollout;
+use LearningCloud\Companies;
 use LearningCloud\Audit;
 use LearningCloud\ExamCatalog;
 use LearningCloud\Exams;
 use LearningCloud\Problem;
 use LearningCloud\Retraining;
+use LearningCloud\RoleQualifications;
 use LearningCloud\Schema;
 use LearningCloud\Store;
 use LearningCloud\TeachingStaff;
@@ -15,9 +17,10 @@ use LearningCloud\TeachingStaff;
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 $command = $argv[1] ?? '';
-if (!in_array($command, ['migrate', 'health', 'exam-sweep', 'credential-sweep', 'create-tenant', 'competency-rollout'], true)) {
+if (!in_array($command, ['migrate', 'health', 'exam-sweep', 'credential-sweep', 'create-tenant', 'competency-rollout', 'qualification-sweep'], true)) {
     fwrite(STDERR, "Usage: php bin/learning.php migrate|health|exam-sweep [LIMIT]|credential-sweep [LIMIT]|create-tenant TENANT TENANT_NAME ADMIN_EMAIL ADMIN_NAME\n");
     fwrite(STDERR, "       php bin/learning.php competency-rollout preflight|batch|enable|drain|pending TENANT_ID [LIMIT] [AFTER]\n");
+    fwrite(STDERR, "       php bin/learning.php qualification-sweep\n");
     exit(2);
 }
 
@@ -30,6 +33,13 @@ try {
         $ready = $schema->ready();
         echo json_encode(['ready' => $ready], JSON_THROW_ON_ERROR), PHP_EOL;
         exit($ready ? 0 : 1);
+    } elseif ($command === 'qualification-sweep') {
+        if ($argc !== 2) {
+            throw new Problem(422, 'invalid_qualification_sweep_arguments');
+        }
+        $audit = new Audit($store);
+        $accounts = new Accounts($store, $audit);
+        $result = (new RoleQualifications($store, new Companies($store, $accounts, $audit), $audit))->sweep();
     } elseif ($command === 'competency-rollout') {
         $operation = $argv[2] ?? '';
         $tenant = filter_var($argv[3] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);

@@ -113,12 +113,14 @@ function showCertification(id, backToResult) {
             (c.meets_standard ? "达标" : "待补训"), tools), table(["维度", "当前得分"], Object.entries(c.scores), "")];
         if (Object.keys(c.missing_dimensions).length) nodes.push(element("p", "待补证据：" + Object.values(c.missing_dimensions).join("、")));
         if (manages() && c.meets_standard && !c.pending && c.credential?.case_id !== id) {
-            tools.append(button("签发岗位凭证", () => practicumForm("签发岗位凭证", [element("p", "当前实训与评分满足要求。")],
-                path + "/credential", "POST", () => ({}), refresh)));
+            tools.append(button("签发岗位凭证", () => practicumForm("签发岗位凭证",
+                [field("valid_days", "有效天数（可空）", "number", "", {min: 1, max: 3650, required: false})],
+                path + "/credential", "POST", (form) => form.get("valid_days") ? {valid_days: Number(form.get("valid_days"))} : {}, refresh)));
         }
         if (c.credential) {
             const k = c.credential;
             nodes.push(element("h2", "当前凭证 v" + k.revision), element("p", k.serial + (k.revoked_at ? " · 已撤销" : "")), credentialQR(k.serial));
+            if (k.expires_at) nodes.push(element("p", "有效期截止 " + k.expires_at.slice(0, 19) + " UTC"));
             if (manages() && k.case_id === id && !k.revoked_at) tools.append(button("撤销凭证", () => practicumForm("撤销凭证",
                 [field("reason", "撤销理由", "textarea")], path + "/revoke", "POST", f => ({credential_id:k.id, reason:f.get("reason")}), refresh)));
         }

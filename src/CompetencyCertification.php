@@ -74,7 +74,7 @@ final readonly class CompetencyCertification
     private function current(Actor $actor, array $subject): ?array
     {
         return $this->store->one('SELECT k.id,k.serial,k.case_id,k.revision,k.revoked_at,k.revoked_appeal_id,k.replaces_id,
-            k.issued_at,k.total,s.attempt FROM competency_credentials k JOIN practicum_review_cases c ON c.id=k.case_id
+            k.issued_at,k.expires_at,k.total,s.attempt FROM competency_credentials k JOIN practicum_review_cases c ON c.id=k.case_id
             JOIN practicum_submissions s ON s.id=c.submission_id WHERE k.tenant_id=? AND k.assignment_id=?
             ORDER BY k.revision DESC LIMIT 1', [$actor->tenantId, $subject['assignment_id']]);
     }
@@ -98,13 +98,14 @@ final readonly class CompetencyCertification
             'show_score' => (bool)($disclosure['show_score'] ?? false)]];
     }
 
-    private function mint(Actor $actor, array $subject, array $evaluation, ?array $prior, ?int $appeal): array
+    private function mint(Actor $actor, array $subject, array $evaluation, ?array $prior, ?int $appeal, ?int $validDays = null): array
     {
         $serial = 'PC-' . strtoupper(bin2hex(random_bytes(16)));
         $revision = ($prior['revision'] ?? 0) + 1;
         $id = $this->store->insert('INSERT INTO competency_credentials (tenant_id,assignment_id,case_id,revision,serial,total,
-            issued_by,replaces_id,appeal_id) VALUES (?,?,?,?,?,?,?,?,?)', [$actor->tenantId, $subject['assignment_id'], $subject['id'],
-            $revision, $serial, $evaluation['weighted_score'], $actor->accountId, $prior['id'] ?? null, $appeal]);
+            issued_by,replaces_id,appeal_id,expires_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?,TIMESTAMPADD(DAY,?,UTC_TIMESTAMP(6))))',
+            [$actor->tenantId, $subject['assignment_id'], $subject['id'], $revision, $serial, $evaluation['weighted_score'],
+                $actor->accountId, $prior['id'] ?? null, $appeal, $appeal !== null ? ($prior['expires_at'] ?? null) : null, $validDays]);
         $this->audit->record($actor, 'competency_credential', $id, 'issued', ['case_id' => $subject['id'], 'revision' => $revision,
             'replaced_credential' => $prior['id'] ?? null, 'appeal_id' => $appeal]);
         $this->store->execute('UPDATE competency_training_tasks t JOIN practicums p ON p.tenant_id=t.tenant_id AND p.cohort_id=t.cohort_id
@@ -117,9 +118,10 @@ final readonly class CompetencyCertification
         return ['credential_id' => $id, 'serial' => $serial, 'revision' => $revision, 'replaced_credential' => $prior['id'] ?? null];
     }
 
-    public function issue(Actor $actor, int $case): array
+    public function issue(Actor $actor, int $case, array $input = []): array
     {
         $actor->requireManagement();
+        $validDays = array_key_exists('valid_days', $input) ? Input::integer($input, 'valid_days', 1, 3650) : null;
         $s = $this->subject($actor, $case, true);
         if ($this->pending($actor, $s)) {
             throw new Problem(409, 'appeal_pending');
@@ -130,12 +132,19 @@ final readonly class CompetencyCertification
         }
         $prior = $this->current($actor, $s);
         if ($prior && $prior['case_id'] === $case && !$prior['revoked_at']) {
+            if ($validDays !== null) {
+                $expiry = $this->store->one('SELECT TIMESTAMPDIFF(DAY,issued_at,expires_at) AS duration FROM competency_credentials WHERE id=?',
+                    [$prior['id']]);
+                if ($expiry['duration'] !== $validDays) {
+                    throw new Problem(409, 'credential_issue_conflict');
+                }
+            }
             return ['credential_id' => $prior['id'], 'serial' => $prior['serial'], 'revision' => $prior['revision'], 'replaced_credential' => $prior['replaces_id']];
         }
         if ($prior && $prior['attempt'] >= $s['attempt']) {
             throw new Problem(409, 'new_assessment_required');
         }
-        return $this->mint($actor, $s, $outcome, $prior, null);
+        return $this->mint($actor, $s, $outcome, $prior, null, $validDays);
     }
 
     public function disclose(Actor $actor, int $case, array $input): array
@@ -269,6 +278,7 @@ final readonly class CompetencyCertification
     public static function verify(Store $store, string $serial): array
     {
         $row = $store->one('SELECT k.id,current_key.id current_id,current_key.revision,current_key.total,current_key.issued_at,
+            current_key.expires_at,current_key.expires_at<=UTC_TIMESTAMP(6) AS expired,
             COALESCE(k.revoked_at,current_key.revoked_at) invalid_at, d.show_title,d.show_score,r.title
             FROM competency_credentials k JOIN competency_credentials current_key ON current_key.id=(
                SELECT n.id FROM competency_credentials n WHERE n.tenant_id=k.tenant_id AND n.assignment_id=k.assignment_id ORDER BY n.revision DESC LIMIT 1)
@@ -277,6 +287,9 @@ final readonly class CompetencyCertification
             ?? throw new Problem(404, 'credential_not_found');
         if ($row['invalid_at']) {
             return ['status' => 'revoked', 'date' => substr($row['invalid_at'], 0, 10)];
+        }
+        if ($row['expired']) {
+            return ['status' => 'expired', 'date' => substr($row['expires_at'], 0, 10)];
         }
         $card = ['status' => 'valid', 'date' => substr($row['issued_at'], 0, 10), 'revision' => $row['revision'],
             'replaced' => $row['id'] !== $row['current_id']];

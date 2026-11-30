@@ -84,7 +84,9 @@ final class Http
             }
             $catalog = new Catalog($store, $audit);
             $admissions = new Admissions($store, $catalog, $accounts, $audit);
-            if ($path === '/api/me/competency-training' || preg_match('~^/api/companies/[1-9][0-9]*/competencies(?:/|$)~D', $path)) {
+            if ($path === '/api/me/role-qualifications' || preg_match('~^/api/companies/[1-9][0-9]*/qualifications(?:/|$)~D', $path)) {
+                [$status, $result] = $this->qualifications($actor, $store, $accounts, $audit, $method, $path, $input);
+            } elseif ($path === '/api/me/competency-training' || preg_match('~^/api/companies/[1-9][0-9]*/competencies(?:/|$)~D', $path)) {
                 [$status, $result] = $this->companyCompetencies($actor, $store, $accounts, $audit, $method, $path, $input);
             } elseif (str_starts_with($path, '/api/practicum-reviews/')) {
                 [$status, $result] = $this->practicumReviews($actor, $store, $audit, $method, $path, $input);
@@ -279,7 +281,7 @@ final class Http
             }
             return match ([$method, $m[2]]) {
                 ['GET','certification'] => [200, $cert->detail($actor, $case)],
-                ['POST','credential'] => $write('competency.issue', fn() => $cert->issue($actor, $case), 201),
+                ['POST','credential'] => $write('competency.issue', fn() => $cert->issue($actor, $case, $input), 201),
                 ['PUT','disclosure'] => $write('competency.disclose', fn() => $cert->disclose($actor, $case, $input), 200),
                 ['POST','revoke'] => $write('competency.revoke', fn() => $cert->revoke($actor, $case, $input), 200),
                 ['POST','appeals'] => $write('appeal.open', fn() => $cert->openAppeal($actor, $case, $input), 201),
@@ -307,6 +309,36 @@ final class Http
             return $write('review.assign', fn() => $reviews->assign($actor, $case, $input), 200);
         }
         $this->notFound();
+    }
+
+    private function qualifications(Actor $actor, Store $store, Accounts $accounts, Audit $audit, string $method, string $path, array $input): array
+    {
+        $companies = new Companies($store, $accounts, $audit);
+        $service = new RoleQualifications($store, $companies, $audit);
+        if ($method === 'GET' && $path === '/api/me/role-qualifications') {
+            return [200, $service->mine($actor)];
+        }
+        if (!preg_match('~^/api/companies/([1-9][0-9]*)/qualifications/(policies|options|preview|events|review|team|exemptions|scan)$~D', $path, $match)) {
+            $this->notFound();
+        }
+        $company = $this->id($match[1]);
+        $companies->scope($actor, $company);
+        $write = function (string $name, callable $apply, int $status = 201) use ($store, $actor, $path, $input): array {
+            $key = Input::requestKey($_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null);
+            return [$status, (new PracticumWrites($store))->once($actor, 'qualification.' . $name, $key, [$path, $input], $apply)];
+        };
+        return match ([$method, $match[2]]) {
+            ['GET', 'policies'] => [200, $service->policies($actor, $company, $this->cursor())],
+            ['GET', 'options'] => [200, $service->options($actor, $company, Input::string($_GET, 'catalog', 8), $this->cursor())],
+            ['GET', 'review'] => [200, $service->review($actor, $company, $this->cursor())],
+            ['GET', 'team'] => [200, $service->team($actor, $company, $this->cursor(), $_GET)],
+            ['POST', 'preview'] => [200, $service->preview($actor, $company, $input, $this->cursor())],
+            ['POST', 'policies'] => $write('publish', fn () => $service->publish($actor, $company, $input)),
+            ['POST', 'events'] => $write('import', fn () => $service->import($actor, $company, $input)),
+            ['POST', 'exemptions'] => $write('exemption', fn () => $service->exemption($actor, $company, $input)),
+            ['POST', 'scan'] => [200, $service->scan($actor, $company, Input::integer($input + ['after' => 0], 'after', 0))],
+            default => $this->notFound(),
+        };
     }
 
     private function companyCompetencies(Actor $actor, Store $store, Accounts $accounts, Audit $audit, string $method, string $path, array $input): array

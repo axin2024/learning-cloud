@@ -105,7 +105,7 @@ final readonly class CompanyCompetencies
                 SELECT 1 FROM competency_training_tasks rt WHERE rt.tenant_id=a.tenant_id AND rt.plan_id=? AND rt.learner_id=a.learner_id AND rt.cohort_id=t.cohort_id))
         )
         SELECT m.learner_id,m.name,v.assignment_id,v.case_id,v.final_scores,v.missing_evidence,v.pending,
-            k.id credential_id,k.revoked_at,k.case_id certificate_case,
+            k.id credential_id,k.revoked_at,k.expires_at<=UTC_TIMESTAMP(6) expired,k.case_id certificate_case,
             (SELECT JSON_ARRAYAGG(JSON_OBJECT('id',f.id,'dimension_code',f.dimension_code,'status',f.status,'decided_score',f.decided_score,
                 'clears_evidence_gap',f.clears_evidence_gap)) FROM competency_appeals f WHERE f.case_id=v.case_id AND f.status='amended') amendments,
             rt.initial_score training_baseline,rt.completed_at,rt.id training_id,tr.total training_final
@@ -125,7 +125,7 @@ final readonly class CompanyCompetencies
             $evaluation = $row['case_id'] ? CompetencyCertification::assess($rubric,$row,$amendments) :
                 ['meets_standard'=>false,'weighted_score'=>null,'missing_dimensions'=>$required];
             $qualified = $evaluation['meets_standard'] && !$row['pending'] && $row['credential_id'] !== null &&
-                $row['certificate_case'] === $row['case_id'] && !$row['revoked_at'];
+                $row['certificate_case'] === $row['case_id'] && !$row['revoked_at'] && !$row['expired'];
             $facts[] = ['learner_id'=>$row['learner_id'],'name'=>$row['name'],'case_id'=>$row['case_id'],'score'=>$evaluation['weighted_score'],
                 'missing_dimensions'=>$evaluation['missing_dimensions'],'appeal_pending'=>(bool)$row['pending'],'qualified'=>$qualified,
                 'training_id'=>$row['training_id'],'training_completed_at'=>$row['completed_at'],'training_baseline'=>$row['training_baseline'],

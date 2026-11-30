@@ -88,6 +88,14 @@ const errorLabels = {
     exam_marking_assignment_managed_by_grantor: "原指派人或教务可更换、撤销阅卷指派。",
     credential_not_found: "当前账号无法查看这张证书。", credential_requirements_unmet: "学业条件尚未全部达标，请重新核对审核结果。",
     credential_issue_conflict: "该报名已按原有效期签发证书，请打开原证书。",
+    qualification_policy_revision_changed: "资格策略版本已更新，请重新预览。",
+    qualification_effective_date_invalid: "生效日须为今天或未来，并晚于上一批准版本。",
+    published_path_and_rubric_required: "请选择已发布的学习路径和资格标准。",
+    transition_rubric_standard_mismatch: "过渡资格必须属于同一岗位标准。",
+    qualification_event_conflict: "该岗位事件编号已登记其他内容。",
+    qualification_exemption_dates_invalid: "开始日须为今天或未来，而且早于截止日。",
+    qualification_exemption_overlaps: "已有免修覆盖所选日期。",
+    qualification_report_date_in_future: "请选择今天或更早的日期。",
     credential_already_revoked: "证书已撤销，原原因已保留。",
     invalid_retraining_enrollment: "请选择原持证人在证书到期后报名的同一课程新班期。",
     retraining_task_not_assignable: "当前复训状态无法关联报名。", retraining_target_already_linked: "所选报名已经关联其他复训任务。",
@@ -183,6 +191,7 @@ function displayNavigation(current) {
     if (actor.roles.includes("instructor")) entries.push(["teaching", "授课班期", showTeachingCohorts]);
     if (actor.roles.includes("instructor")) entries.push(["panel", "匿名评审", showPracticumInbox]);
     if (actor.roles.includes("learner")) entries.push(["competency-training", "岗位复训", showCompetencyTraining]);
+    if (actor.roles.includes("learner")) entries.push(["role-qualifications", "我的岗位资格", showMyRoleQualifications]);
     if (manages() || actor.roles.includes("learner")) entries.push(["retraining", "复训任务", showRetraining]);
     if (actor.roles.includes("admin")) entries.push(["accounts", "成员", showAccounts]);
     $("navigation").replaceChildren(...entries.map(([screen, label, navigate]) => {

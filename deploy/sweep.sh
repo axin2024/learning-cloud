@@ -11,6 +11,7 @@ trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; fi; exit 0
 while :; do
     php bin/learning.php exam-sweep
     php bin/learning.php credential-sweep
+    php bin/learning.php qualification-sweep
     sleep "$interval" &
     sleeper=$!
     wait "$sleeper"

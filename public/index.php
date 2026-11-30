@@ -9,7 +9,7 @@ $path = parse_url($_SERVER['UNENCODED_URL'] ?? $_SERVER['REQUEST_URI'] ?? '/', P
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if (PHP_SAPI === 'cli-server' && in_array($path, ['/workspace.css', '/workspace.js', '/enterprise.js', '/study.js', '/coursework.js',
     '/exams.js', '/credentials.js', '/verify.js', '/transfers.js', '/learning-paths.js', '/reports.js', '/practicums.js',
-    '/qrcode.js', '/certification.js', '/review-media.js'], true)) {
+    '/qrcode.js', '/certification.js', '/review-media.js', '/role-qualifications.js'], true)) {
     return false;
 }
 header('X-Content-Type-Options: nosniff');

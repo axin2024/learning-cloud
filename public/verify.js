@@ -40,7 +40,7 @@ async function verifyCredential(input) {
         const utc = (value) => value.slice(0, 19) + " UTC";
         const fields = serial.startsWith("PC-") ? [
             ["证书编号", serial],
-            [card.status === "revoked" ? "失效日期" : "签发日期", card.date],
+            [card.status === "valid" ? "签发日期" : "失效日期", card.date],
             ["当前版本", card.revision], ["岗位标准", card.title], ["认证得分", card.score],
             ["历史凭证", card.replaced ? "已替换，显示当前有效版本" : undefined],
         ] : [

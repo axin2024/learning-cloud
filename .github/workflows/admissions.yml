@@ -76,6 +76,7 @@ jobs:
           python3 tests/credentials_http.py http://127.0.0.1:8088
           python3 tests/paths_reports_http.py http://127.0.0.1:8088
           python3 tests/practicum_http.py http://127.0.0.1:8088
+          python3 tests/role_qualification_http.py http://127.0.0.1:8088
       - name: Read the HTTP log on failure
         if: failure()
         run: test ! -f storage/php.log || cat storage/php.log

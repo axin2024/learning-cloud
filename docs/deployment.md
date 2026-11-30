@@ -28,7 +28,7 @@ docker compose exec -T web php bin/learning.php create-tenant harbor "港湾培�
 
 从仓库根目录运行 `php bin/learning.php migrate` 和 `php bin/learning.php health`。Web 根目录指向 `public/`，现有静态资源直接提供，其余请求交给 `public/index.php`。Apache 配置可参考 [站点样例](../deploy/apache-site.conf)。开发时可使用 README 的本地服务命令。
 
-使用服务管理器运行 [后台脚本](../deploy/sweep.sh)，工作目录设为仓库根目录。也可以由调度器每分钟调用 `php bin/learning.php exam-sweep` 和 `php bin/learning.php credential-sweep`。两命令的可选批次上限为 1–1000，默认 100。积压时从日志检查每批处理数，按实际负载调整频率。`/healthz` 验证 Web 与数据库迁移连通性，后台进程状态通过服务管理器和日志检查。
+使用服务管理器运行 [后台脚本](../deploy/sweep.sh)，工作目录设为仓库根目录。也可以由调度器每分钟调用 `php bin/learning.php exam-sweep`、`php bin/learning.php credential-sweep` 和 `php bin/learning.php qualification-sweep`。考试及普通证书扫描可指定每批 1–1000 条，默认 100。岗位资格扫描按法人分批处理已生效的岗位策略。积压时从日志检查每批处理数，按实际负载调整频率。`/healthz` 验证 Web 与数据库迁移连通性，后台进程状态通过服务管理器和日志检查。
 
 ## 升级
 
