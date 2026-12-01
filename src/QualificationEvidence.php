@@ -36,6 +36,8 @@ final readonly class QualificationEvidence
                 $expires = $award['expires_at'];
                 $limited = $expires !== null && $expires <= self::plusDays($at, (int) $policy['lead_days']);
                 unset($award['expired']);
+                $practice=WorkshopQualifications::source($this->store,$tenant,$award['id']);
+                if ($practice!==null) {$award['workshop_source']=$practice;}
                 return ['status' => $limited ? 'expiring' : 'valid', 'credential' => $award,
                     'reason' => $award['rubric_id'] === $policy['rubric_id'] ? 'required_version' : 'accepted_transition'];
             }

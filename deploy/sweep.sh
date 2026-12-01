@@ -12,6 +12,7 @@ while :; do
     php bin/learning.php exam-sweep
     php bin/learning.php credential-sweep
     php bin/learning.php qualification-sweep
+    php bin/learning.php workshop-sweep
     sleep "$interval" &
     sleeper=$!
     wait "$sleeper"

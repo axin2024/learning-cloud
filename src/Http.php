@@ -84,7 +84,9 @@ final class Http
             }
             $catalog = new Catalog($store, $audit);
             $admissions = new Admissions($store, $catalog, $accounts, $audit);
-            if ($path === '/api/me/role-qualifications' || preg_match('~^/api/companies/[1-9][0-9]*/qualifications(?:/|$)~D', $path)) {
+            if (str_starts_with($path,'/api/workshops/')) {
+                [$status,$result]=$this->workshops($actor,$store,$audit,$method,$path,$input);
+            } elseif ($path === '/api/me/role-qualifications' || preg_match('~^/api/companies/[1-9][0-9]*/qualifications(?:/|$)~D', $path)) {
                 [$status, $result] = $this->qualifications($actor, $store, $accounts, $audit, $method, $path, $input);
             } elseif ($path === '/api/me/competency-training' || preg_match('~^/api/companies/[1-9][0-9]*/competencies(?:/|$)~D', $path)) {
                 [$status, $result] = $this->companyCompetencies($actor, $store, $accounts, $audit, $method, $path, $input);
@@ -165,6 +167,50 @@ final class Http
             error_log('Learning Cloud request ' . $requestId . ' failed: ' . $error::class . ' [' . $error->getCode() . ']');
             $this->send(['error' => 'internal_error', 'request_id' => $requestId], 500);
         }
+    }
+
+    private function workshops(Actor $actor,Store $store,Audit $audit,string $method,string $path,array $input):array
+    {
+        $calendar=new WorkshopCalendar($store,$audit);
+        if ($path==='/api/workshops/rooms' && $method==='GET') {return [200,$calendar->rooms($actor)];}
+        if ($path==='/api/workshops/rooms' && $method==='POST') {return [201,$calendar->room($actor,$input)];}
+        if (preg_match('~^/api/workshops/cohorts/([1-9][0-9]*)/(sessions|advance)$~D',$path,$m)) {
+            $id=$this->id($m[1]);
+            if ($m[2]==='sessions' && $method==='GET') {return [200,$calendar->sessions($actor,$id)];}
+            if ($m[2]==='sessions' && $method==='POST') {return [201,$calendar->schedule($actor,$id,$input)];}
+            if ($m[2]==='advance' && $method==='POST') {return [200,(new WorkshopSeats($store,$audit))->advance($actor,$id)];}
+        }
+        if ($method==='POST' && preg_match('~^/api/workshops/invitations/([1-9][0-9]*)/confirm$~D',$path,$m)) {
+            return [200,(new WorkshopSeats($store,$audit))->respond($actor,$this->id($m[1]))];
+        }
+        $participants=new WorkshopParticipants($store,$audit);
+        $qualifications=new WorkshopQualifications($store,$audit);
+        if ($method==='GET' && preg_match('~^/api/workshops/cohorts/([1-9][0-9]*)/report$~D',$path,$m)) {
+            return [200,$qualifications->report($actor,$this->id($m[1]))];
+        }
+        if (preg_match('~^/api/workshops/enrollments/([1-9][0-9]*)/(progress|complete)$~D',$path,$m)) {
+            if ($m[2]==='progress' && $method==='GET') {return [200,$qualifications->progress($actor,$this->id($m[1]))];}
+            if ($m[2]==='complete' && $method==='POST') {return [200,$qualifications->complete($actor,$this->id($m[1]),$input)];}
+        }
+        if (preg_match('~^/api/workshops/sessions/([1-9][0-9]*)/(participants|cancel)$~D',$path,$m)) {
+            $session=$this->id($m[1]);
+            if ($m[2]==='participants' && $method==='GET') {return [200,$participants->listing($actor,$session)];}
+            if ($m[2]==='participants' && $method==='POST') {return [201,$participants->book($actor,$session,Input::integer($input,'enrollment_id',1))];}
+            if ($m[2]==='cancel' && $method==='POST') {return [200,$calendar->cancel($actor,$session,$input)];}
+        }
+        if (preg_match('~^/api/workshops/participants/([1-9][0-9]*)(?:/(assign|ticket|mark|dispute|correction|observe))?$~D',$path,$m)) {
+            $person=$this->id($m[1]);
+            $attendance=new WorkshopAttendance($store,$audit);
+            if ($method==='GET' && !isset($m[2])) {return [200,$attendance->detail($actor,$person)];}
+            if ($method==='POST' && isset($m[2])) {
+                return [200,match($m[2]) {
+                    'assign'=>$participants->assign($actor,$person,$input),'ticket'=>$attendance->ticket($actor,$person,$input),
+                    'mark'=>$attendance->mark($actor,$person,$input),'observe'=>$attendance->observe($actor,$person,$input),
+                    'dispute','correction'=>$attendance->note($actor,$person,$m[2],$input),
+                }];
+            }
+        }
+        throw new Problem(404,'workshop_route_not_found');
     }
 
     private function practicums(Actor $actor, Store $store, Accounts $accounts, Audit $audit, string $method, string $path, array $input): array

@@ -10,6 +10,7 @@ Learning Cloud 面向职业教育机构和企业培训部门，使用 PHP 和 My
 - [备份与恢复](docs/backup-and-restore.md)
 - [岗位认证演示：从三人交件、双评和申诉到部门覆盖率](docs/practicums.md)
 - [岗位资格持续认证](docs/role-qualifications.md)
+- [现场实训、工位候补、跨班补训与资格来源](docs/workshops-v5.md)
 - [岗位认证验收与容量实测](docs/competency-verification.md)
 
 ### 本机开发

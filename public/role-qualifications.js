@@ -176,6 +176,11 @@ function qualificationFacts(item) {
         ["资格", qualificationCredential(item.credential)]];
     if (item.credential) rows.push(["签发时间（UTC）", item.credential.issued_at], ["到期时间（UTC）", item.credential.expires_at ?? "—"],
         ["实训凭据", `评审 #${item.credential.case_id} · 提交 #${item.credential.submission_id}`]);
+    const source = item.credential?.workshop_source;
+    if (source) {
+        for (const session of source.sessions) rows.push([session.item_code, "班期 #" + session.cohort_id + " · 来源场次 #" + session.session_id]);
+        rows.push(["结业记录 #" + source.completion_id, source.digest]);
+    }
     if (item.exemption) rows.push(["免修区间", `${item.exemption.starts_on} – ${item.exemption.ends_before}（不含）`],
         ["批准人编号", item.exemption.approved_by], ["免修理由", item.exemption.reason], ["审批凭据", item.exemption.evidence_ref]);
     return rows;

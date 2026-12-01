@@ -100,12 +100,23 @@ final readonly class CompetencyCertification
 
     private function mint(Actor $actor, array $subject, array $evaluation, ?array $prior, ?int $appeal, ?int $validDays = null): array
     {
+        $source=null;
+        if ($prior && $appeal!==null) {
+            $source=$this->store->one('SELECT completion_id FROM workshop_credential_sources WHERE tenant_id=? AND credential_id=?',
+                [$actor->tenantId,$prior['id']])['completion_id']??null;
+        }
+        if ($source===null) {
+            $source=(new WorkshopQualifications($this->store,$this->audit))->credentialSource($actor->tenantId,$subject['practicum_id'],$subject['learner_id']);
+        }
         $serial = 'PC-' . strtoupper(bin2hex(random_bytes(16)));
         $revision = ($prior['revision'] ?? 0) + 1;
         $id = $this->store->insert('INSERT INTO competency_credentials (tenant_id,assignment_id,case_id,revision,serial,total,
             issued_by,replaces_id,appeal_id,expires_at) VALUES (?,?,?,?,?,?,?,?,?,COALESCE(?,TIMESTAMPADD(DAY,?,UTC_TIMESTAMP(6))))',
             [$actor->tenantId, $subject['assignment_id'], $subject['id'], $revision, $serial, $evaluation['weighted_score'],
                 $actor->accountId, $prior['id'] ?? null, $appeal, $appeal !== null ? ($prior['expires_at'] ?? null) : null, $validDays]);
+        if ($source!==null) {
+            $this->store->execute('INSERT INTO workshop_credential_sources(tenant_id,credential_id,completion_id) VALUES(?,?,?)',[$actor->tenantId,$id,$source]);
+        }
         $this->audit->record($actor, 'competency_credential', $id, 'issued', ['case_id' => $subject['id'], 'revision' => $revision,
             'replaced_credential' => $prior['id'] ?? null, 'appeal_id' => $appeal]);
         $this->store->execute('UPDATE competency_training_tasks t JOIN practicums p ON p.tenant_id=t.tenant_id AND p.cohort_id=t.cohort_id

@@ -4,7 +4,7 @@ const credentialsApi = "/api/credentials";
 const credentialStates = {valid: "有效", expired: "已到期", revoked: "已撤销"};
 const retrainingStates = {pending: "待安排", enrolled: "已关联报名", completed: "复训完成", cancelled: "已取消"};
 const completionFailures = {enrollment: "当前报名状态无法签发", study: "必修学时未达标", coursework: "必修作业未全部及格",
-    exam: "考试未及格或仍有待评分答卷"};
+    exam: "考试未及格或仍有待评分答卷", workshop_attendance_and_review: "需完成必到实训、导师观察及教务结业审核"};
 
 async function showCompletion(enrollment, cohort, roster) {
     await display(roster ? "cohorts" : "mine", async () => {

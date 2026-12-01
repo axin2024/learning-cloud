@@ -8,6 +8,18 @@ const stateLabels = {
     assigned: "待激活", activated: "已激活", reclaimed: "已回收", duplicate: "已有席位", rejected: "未分配",
 };
 const errorLabels = {
+    workshop_resource_conflict: "讲师或场地已被占用，请调整排期。",
+    invalid_training_windows: "签到与签退窗口须分别覆盖开课和结束时间，且彼此错开。",
+    session_outside_cohort: "场次日期须在班期起止日期内。", cohort_instructor_required: "请先在教学成员中分配本班讲师。",
+    session_reference_reused: "场次代码已用于其他排期。", required_item_already_scheduled: "本班已有该实训项的必到场次。",
+    room_code_already_used: "该场地代码已占用。", workshop_session_full: "该场次的工位已满。",
+    workshop_session_ended: "该场次已结束。", workshop_attendance_unavailable: "当前场次或报名状态已无法签到。",
+    session_already_credited: "该场次已有结业记录引用。", cohort_requirements_already_reviewed: "本班已有结业记录，后续实训请另开班期。",
+    outside_attendance_window: "请在页面所示的 UTC 时间窗口内签到或签退。", correction_outside_session: "补记时间须在签到及签退窗口内。",
+    outside_observation_window: "观察须在本场实训进行期间登记。", observed_assignment_locked: "导师已记录观察，当前清单已锁定。",
+    required_sessions_missing: "仍有缺少出勤的必到项，请查看实训档案中的补训场次。",
+    checklist_observations_missing: "请先由导师完成全部操作清单的观察记录。",
+    approved_workshop_completion_required: "该学员尚待实训结业审核。", makeup_seat_already_reserved: "该实训项已有补训预约。",
     bind_cohort_rubric_first: "请先为班期冻结评分标准。", contribution_required: "部分学员尚未记录个人贡献。",
     request_key_conflict: "这次提交的内容已更改，请重新打开窗口。", late_approval_required: "已超过截止时刻，请先申请本次补交并等待导师批准。",
     pending_extension_required: "当前没有待批准的补交申请。", extension_already_requested: "本次提交已经申请补交。",
@@ -143,6 +155,8 @@ function errorMessage(error) {
     if (Array.isArray(details.chapters)) detail = ` 缺少授权的章节 ${details.chapters.join("、")}。`;
     if (Array.isArray(details.missing)) detail = ` 待完成 ${details.missing.map((course) => course.title).join("、")}。`;
     if (details.field) detail = ` 字段 ${details.field}。`;
+    if (details.session_id) detail += ` 冲突场次 #${details.session_id}。`;
+    if (Number.isInteger(details.attended)) detail += ` 出勤 ${details.attended} / ${details.required}。`;
     if (Array.isArray(details.members)) detail = " " + details.members.map(m => "#" + m.learner_id + "（" + m.dimensions.join("、") + "）").join("、");
     if (Array.isArray(details.dimensions) && details.dimensions.length) detail = " 待交维度：" + details.dimensions.map(d => d.name).join("、") + "。";
     if (id && !errorLabels[reason]) detail += ` 请求编号 ${id}。`;
@@ -521,6 +535,8 @@ async function showCohort(id, after = 0) {
         }
         const sections = [block("div", "surface", badge(cohort.registration_open ? "open" : "closed"),
             block("div", "metrics", metric("占用席位", `${cohort.occupied} / ${cohort.capacity}`), metric("候补人数", cohort.waitlisted)))];
+        if (manages() || cohort.station_limit != null) actions.append(button("现场实训", () => showWorkshops(cohort)));
+        if (cohort.station_limit != null) sections[0].append(metric("实训可招人数", cohort.available_capacity));
         if (cohort.path) {
             sections[0].append(button(`${cohort.path.title} · 第 ${cohort.path.position} 步`, () => showLearningPath(cohort.path.path_id), "row-link"));
         }
@@ -540,7 +556,7 @@ async function showCohort(id, after = 0) {
             const titles = cohort.missing_prerequisites.map((course) => course.title);
             sections[0].append(element("p", `报名需先完成 ${titles.join("、")}。`, "meta"));
         } else if (actor.roles.includes("learner") && cohort.registration_open) {
-            const label = cohort.occupied >= cohort.capacity ? "加入候补" : "立即报名";
+            const label = cohort.occupied >= cohort.available_capacity ? "加入候补" : "立即报名";
             actions.append(button(label, async () => {
                 const enrollment = await enroll(cohort.id);
                 await showEnrollment(enrollment.id);
@@ -604,6 +620,14 @@ async function showEnrollment(id, roster = null) {
         const cohort = await api(`/api/cohorts/${item.cohort_id}`);
         const actions = element("div", null, "toolbar");
         const active = ["enrolled", "studying"].includes(item.state);
+        if (cohort.station_limit != null) actions.append(button("实训档案", () => showWorkshopRecord(item, roster)));
+        if (!roster && item.workshop_invitation?.state === "pending") {
+            actions.append(button("确认候补席位", async () => {
+                const invite = await api("/api/workshops/invitations/" + id + "/confirm", "POST");
+                await showEnrollment(id);
+                success(invite.state === "confirmed" ? "实训席位已确认。" : "候补邀请已结束。");
+            }, "primary"), element("span", "确认截止 " + courseworkTime(item.workshop_invitation.expires_at), "meta"));
+        }
         const resume = !roster && active && actor.roles.includes("learner") ? await api(`/api/study/resume/${id}`) : null;
         if (!["waitlisted", "reserved"].includes(item.state)) {
             actions.append(button("学习进度", () => showStudySummary(item, cohort, roster)));

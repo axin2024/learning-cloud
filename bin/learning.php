@@ -17,10 +17,10 @@ use LearningCloud\TeachingStaff;
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 $command = $argv[1] ?? '';
-if (!in_array($command, ['migrate', 'health', 'exam-sweep', 'credential-sweep', 'create-tenant', 'competency-rollout', 'qualification-sweep'], true)) {
+if (!in_array($command, ['migrate', 'health', 'exam-sweep', 'credential-sweep', 'create-tenant', 'competency-rollout', 'qualification-sweep', 'workshop-sweep'], true)) {
     fwrite(STDERR, "Usage: php bin/learning.php migrate|health|exam-sweep [LIMIT]|credential-sweep [LIMIT]|create-tenant TENANT TENANT_NAME ADMIN_EMAIL ADMIN_NAME\n");
     fwrite(STDERR, "       php bin/learning.php competency-rollout preflight|batch|enable|drain|pending TENANT_ID [LIMIT] [AFTER]\n");
-    fwrite(STDERR, "       php bin/learning.php qualification-sweep\n");
+    fwrite(STDERR, "       php bin/learning.php qualification-sweep|workshop-sweep\n");
     exit(2);
 }
 
@@ -33,6 +33,9 @@ try {
         $ready = $schema->ready();
         echo json_encode(['ready' => $ready], JSON_THROW_ON_ERROR), PHP_EOL;
         exit($ready ? 0 : 1);
+    } elseif ($command === 'workshop-sweep') {
+        if ($argc!==2) {throw new Problem(422,'invalid_workshop_sweep_arguments');}
+        $result=(new LearningCloud\WorkshopSeats($store,new Audit($store)))->sweep(100);
     } elseif ($command === 'qualification-sweep') {
         if ($argc !== 2) {
             throw new Problem(422, 'invalid_qualification_sweep_arguments');

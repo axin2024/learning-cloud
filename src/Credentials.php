@@ -129,7 +129,13 @@ final readonly class Credentials
         if ($pendingExam || $exam === null || !$exam['passed']) {
             $unmet[] = 'exam';
         }
-        return ['can_issue' => $unmet === [], 'unmet' => $unmet, 'study' => [
+        $practice=[];
+        if ((new WorkshopSeats($this->store,$this->audit))->stationLimit($tenant,$enrollment['cohort_id'])!==null) {
+            $completion=$this->store->one('SELECT id,digest,completed_at FROM workshop_completions WHERE tenant_id=? AND enrollment_id=?',[$tenant,$id]);
+            $practice=['workshop_completion'=>$completion];
+            if (!$completion) {$unmet[]='workshop_attendance_and_review';}
+        }
+        return $practice+['can_issue' => $unmet === [], 'unmet' => $unmet, 'study' => [
             'studied_seconds' => $study['studied_seconds'], 'minimum_study_seconds' => $study['minimum_study_seconds'],
             'passed' => $study['study_requirement_met'], 'chapters' => $chapters,
         ], 'required_assignments' => $required, 'exam' => $exam, 'pending_exam' => $pendingExam];

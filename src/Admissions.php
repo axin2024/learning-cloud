@@ -15,11 +15,13 @@ final readonly class Admissions
     private const OCCUPIED = "'reserved','enrolled','studying','completed'";
     private CourseEquivalences $equivalences;
     private LearningPaths $paths;
+    private WorkshopSeats $workshops;
 
     public function __construct(private Store $store, private Catalog $catalog, private Accounts $accounts, private Audit $audit)
     {
         $this->equivalences = new CourseEquivalences($store, $audit);
         $this->paths = new LearningPaths($store, $audit);
+        $this->workshops = new WorkshopSeats($store, $audit);
     }
 
     public function createCohort(Actor $actor, array $input): array
@@ -97,6 +99,8 @@ final readonly class Admissions
             throw new Problem(404, 'cohort_not_found');
         }
         $path = $this->paths->cohortPath($actor->tenantId, $cohortId);
+        $row['station_limit']=$this->workshops->stationLimit($actor->tenantId,$cohortId);
+        $row['available_capacity']=min($row['capacity'],$row['station_limit']??$row['capacity']);
         return $row + ['path' => $path, 'missing_prerequisites' => $path !== null && $actor->has('learner')
             ? $this->paths->missing($actor->tenantId, $cohortId, $actor->accountId) : []];
     }
@@ -185,6 +189,9 @@ final readonly class Admissions
                 throw new Problem(409, 'enrollment_cannot_withdraw', ['state' => $enrollment['state']]);
             }
             $this->close($actor, $enrollmentId, 'withdrawn');
+            if ($enrollment['state']==='reserved') {
+                $this->store->execute("UPDATE workshop_invitations SET state='withdrawn',responded_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND enrollment_id=? AND state='pending'",[$actor->tenantId,$enrollmentId]);
+            }
             $promoted = $enrollment['state'] !== 'waitlisted' ? $this->promote($actor, $cohort['id'], 1) : [];
             $this->audit->record($actor, 'enrollment', $enrollmentId, 'withdrawn', ['from' => $enrollment['state'], 'promoted' => $promoted]);
             return $this->detail($actor, $enrollmentId);
@@ -330,7 +337,9 @@ final readonly class Admissions
 
     public function detail(Actor $actor, int $enrollmentId): array
     {
-        return $this->ownOrManaged($actor, $enrollmentId, true);
+        $record=$this->ownOrManaged($actor, $enrollmentId, true);
+        $record['workshop_invitation']=$this->store->one('SELECT state,expires_at,responded_at FROM workshop_invitations WHERE tenant_id=? AND enrollment_id=?',[$actor->tenantId,$enrollmentId]);
+        return $record;
     }
 
     public function mine(Actor $actor, int $after): array
@@ -360,7 +369,13 @@ final readonly class Admissions
     private function cohortRow(Actor $actor, int $id, bool $lock = false): array
     {
         $row = $this->store->one('SELECT ' . self::COHORT_FIELDS . ' FROM cohorts WHERE tenant_id=? AND id=?' . ($lock ? ' FOR UPDATE' : ''), [$actor->tenantId, $id]);
-        return $row ?? throw new Problem(404, 'cohort_not_found');
+        if (!$row) {throw new Problem(404,'cohort_not_found');}
+        $limit=$this->workshops->stationLimit($actor->tenantId,$id);
+        if ($limit!==null) {
+            $row['capacity']=min($row['capacity'],$limit);
+            if ($lock) {$this->workshops->refresh($actor,$id,$row['capacity']);}
+        }
+        return $row;
     }
 
     private function ownOrManaged(Actor $actor, int $id, bool $includeWaitlistPosition = false, bool $lock = false): array
@@ -398,6 +413,11 @@ final readonly class Admissions
 
     private function promote(Actor $actor, int $cohortId, int $count): array
     {
+        $limit=$this->workshops->stationLimit($actor->tenantId,$cohortId);
+        if ($limit!==null) {
+            $term=$this->store->one('SELECT capacity FROM cohorts WHERE tenant_id=? AND id=?',[$actor->tenantId,$cohortId]);
+            return $this->workshops->refresh($actor,$cohortId,min($limit,$term['capacity']));
+        }
         if ($count === 0) {
             return [];
         }
